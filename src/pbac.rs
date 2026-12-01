@@ -26,12 +26,19 @@ use crate::target::Target;
 #[derive(Clone, Debug)]
 pub struct Pbac {
     config: PbacConfig,
+    redact_traces: bool,
 }
 
 impl Pbac {
+    /// `production` decides whether traces are redacted when
+    /// [`redact_traces`](PbacConfig::redact_traces) leaves it open.
     #[must_use]
-    pub const fn new(config: PbacConfig) -> Self {
-        Self { config }
+    pub fn new(config: PbacConfig, production: bool) -> Self {
+        let redact_traces = config.redact_traces.unwrap_or(production);
+        Self {
+            config,
+            redact_traces,
+        }
     }
 
     #[must_use]
@@ -77,7 +84,7 @@ impl Pbac {
         ability: &str,
         target: Option<&Target>,
     ) -> laravel::Result<Option<Decision>> {
-        let mut trace = DecisionTrace::new(self.config.traces_redacted());
+        let mut trace = DecisionTrace::new(self.redact_traces);
 
         let Some(permission) = Permission::find_by_name(ability).await? else {
             trace.add("permission_not_managed", json!({ "ability": ability }));
@@ -102,8 +109,7 @@ impl Pbac {
     }
 
     fn log(&self, actor: &Target, ability: &str, decision: &Decision) {
-        let log = self.config.log;
-        if !log.enabled || (log.on == LogOn::Deny && decision.allowed()) {
+        if !self.config.log_decisions || (self.config.log_on == LogOn::Deny && decision.allowed()) {
             return;
         }
         let organisation = current_organisation().map(|organisation| organisation.to_string());
