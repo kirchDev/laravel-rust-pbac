@@ -1,6 +1,6 @@
 [package]
 name = "laravel-rust-pbac"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Policy-based access control for laravel-rust: roles, permissions, organisation-scoped authorization and decision traces."
