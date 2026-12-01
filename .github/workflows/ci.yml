@@ -1,7 +1,8 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 
-# The checks come from this repo's own `check` script in package.json — adding
-# one there is enough, no workflow change needed.
+# Two bodies: `check` runs the package.json `check` script (lint, format,
+# typecheck and the permission-policy parity of the meta layer), `rust` runs
+# fmt, Clippy, the test suite and cargo-deny on the crate.
 name: CI
 
 on:
@@ -23,4 +24,10 @@ permissions:
 jobs:
   check:
     name: CI
-    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@1d7a1746b99aa4e6c717d044f37ea98d3a8f6bfc # v0.18.0
+    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@c32ca1bf9458d159f6ef3481eee7dde8186a22be # v0.19.3
+
+  rust:
+    name: Rust
+    uses: kirchDev/workflows/.github/workflows/_ci-rust.yml@c32ca1bf9458d159f6ef3481eee7dde8186a22be # v0.19.3
+    with:
+      locked: true

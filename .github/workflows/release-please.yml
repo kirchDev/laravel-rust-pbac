@@ -1,7 +1,6 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 
-# A repo that publishes something adds its own job here, gated on
-# `needs.release-please.outputs.release-created`.
+# A release publishes the crate to crates.io from the tag release-please cut.
 name: Release Please
 
 on:
@@ -15,6 +14,38 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: kirchDev/workflows/.github/workflows/_release-please.yml@1d7a1746b99aa4e6c717d044f37ea98d3a8f6bfc # v0.18.0
+    uses: kirchDev/workflows/.github/workflows/_release-please.yml@c32ca1bf9458d159f6ef3481eee7dde8186a22be # v0.19.3
     secrets:
       BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+
+  publish:
+    name: Publish to crates.io
+    needs: release-please
+    if: needs.release-please.outputs.release-created == 'true'
+    runs-on: ubuntu-latest
+    # Trusted Publishing: crates.io trusts this workflow through OIDC and hands
+    # out a short-lived token, so no registry token is stored anywhere. The
+    # crate's first version has to be published by hand before crates.io lets
+    # a trusted publisher be configured for it. The trusted publisher names
+    # this environment, which only deploys from `main`, so a copy of the
+    # workflow on another branch cannot publish.
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag-name }}
+          persist-credentials: false
+
+      - name: Install the stable toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+
+      - name: Publish
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
