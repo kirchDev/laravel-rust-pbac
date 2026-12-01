@@ -1,7 +1,10 @@
-use laravel::config::Env;
+use std::fmt;
+use std::str::FromStr;
 
-/// The package's config section. [`PbacServiceProvider`](crate::PbacServiceProvider) sets it from
-/// the environment, and the application changes the rest in its config callback:
+use laravel::config::Section;
+
+/// The package's config section. The environment variables set the switches; an application
+/// changes the rest in its config callback:
 ///
 /// ```ignore
 /// Application::configure().with_config(|config, _| {
@@ -12,26 +15,30 @@ use laravel::config::Env;
 /// ```
 ///
 /// Table names, column names and key types shape the migrations, so set them before migrating.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Section)]
 pub struct PbacConfig {
     pub tables: Tables,
     pub columns: Columns,
     pub keys: Keys,
     /// Whether roles may belong to an organisation; a role without one is global.
-    /// `PBAC_ORGANISATION_ENABLED`, default `false`.
+    #[env("PBAC_ORGANISATION_ENABLED", default = false)]
     pub organisation_enabled: bool,
     /// Whether an ability without a permission row is left undecided (`None`) for the
     /// application's own policies to decide, rather than denied.
-    /// `PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY`, default `true`.
+    #[env("PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY", default = true)]
     pub manage_existing_permissions_only: bool,
-    /// Whether decision traces drop their context. `None` redacts in production.
-    /// `PBAC_TRACE_REDACT`.
+    /// Whether decision traces drop their context. `None` redacts in production unless
+    /// `APP_DEBUG` is on.
+    #[env("PBAC_TRACE_REDACT")]
     pub redact_traces: Option<bool>,
-    /// Whether the application runs in production, read from `APP_ENV`.
-    pub production: bool,
-    pub log: DecisionLog,
+    /// Whether decisions are written to the log, under the `pbac` tracing target.
+    #[env("PBAC_TRACE_LOG", default = false)]
+    pub log_decisions: bool,
+    /// Which decisions the log receives.
+    #[env("PBAC_TRACE_LOG_ON", default = LogOn::Deny)]
+    pub log_on: LogOn,
     /// The morph type the console commands assume when `--type` is left out.
-    /// `PBAC_DEFAULT_MORPH`, default `user`.
+    #[env("PBAC_DEFAULT_MORPH", default = String::from("user"))]
     pub default_morph: String,
 }
 
@@ -44,6 +51,17 @@ pub struct Tables {
     pub model_has_roles: String,
 }
 
+impl Default for Tables {
+    fn default() -> Self {
+        Self {
+            roles: "roles".to_owned(),
+            permissions: "permissions".to_owned(),
+            role_has_permissions: "role_has_permissions".to_owned(),
+            model_has_roles: "model_has_roles".to_owned(),
+        }
+    }
+}
+
 /// The pivot, morph and organisation column names.
 #[derive(Clone, Debug)]
 pub struct Columns {
@@ -54,8 +72,20 @@ pub struct Columns {
     pub organisation_foreign_key: String,
 }
 
+impl Default for Columns {
+    fn default() -> Self {
+        Self {
+            role_pivot_key: "role_id".to_owned(),
+            permission_pivot_key: "permission_id".to_owned(),
+            model_morph_key: "model_id".to_owned(),
+            target_morph_key: "target_id".to_owned(),
+            organisation_foreign_key: "organisation_id".to_owned(),
+        }
+    }
+}
+
 /// The column type of each kind of key.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Keys {
     /// The `id` of roles and permissions.
     pub primary: KeyType,
@@ -78,87 +108,59 @@ pub enum KeyType {
     Ulid,
 }
 
-/// Which decisions are written to the log, under the `pbac` tracing target.
-#[derive(Clone, Copy, Debug)]
-pub struct DecisionLog {
-    /// `PBAC_TRACE_LOG`, default `false`.
-    pub enabled: bool,
-    /// `PBAC_TRACE_LOG_ON`: `deny` (the default) or `all`.
-    pub on: LogOn,
-}
-
+/// Which decisions the log receives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LogOn {
+    /// Denials only.
     #[default]
     Deny,
+    /// Every decision.
     All,
 }
 
-impl PbacConfig {
-    pub(crate) fn from_env(env: &Env) -> Self {
-        let defaults = Self::default();
-        Self {
-            organisation_enabled: env.get("PBAC_ORGANISATION_ENABLED").unwrap_or(false),
-            manage_existing_permissions_only: env
-                .get("PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY")
-                .unwrap_or(true),
-            redact_traces: env.get("PBAC_TRACE_REDACT"),
-            production: env
-                .get::<String>("APP_ENV")
-                .unwrap_or_else(|| "production".to_owned())
-                == "production",
-            log: DecisionLog {
-                enabled: env.get("PBAC_TRACE_LOG").unwrap_or(false),
-                on: match env.get::<String>("PBAC_TRACE_LOG_ON").as_deref() {
-                    Some("all") => LogOn::All,
-                    _ => LogOn::Deny,
-                },
-            },
-            default_morph: env
-                .get("PBAC_DEFAULT_MORPH")
-                .unwrap_or(defaults.default_morph),
-            ..Self::default()
-        }
-    }
+impl FromStr for LogOn {
+    type Err = String;
 
-    /// Whether decision traces are redacted.
-    #[must_use]
-    pub fn traces_redacted(&self) -> bool {
-        self.redact_traces.unwrap_or(self.production)
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "deny" => Ok(Self::Deny),
+            "all" => Ok(Self::All),
+            other => Err(format!("expected `deny` or `all`, found `{other}`")),
+        }
     }
 }
 
-impl Default for PbacConfig {
-    fn default() -> Self {
-        Self {
-            tables: Tables {
-                roles: "roles".to_owned(),
-                permissions: "permissions".to_owned(),
-                role_has_permissions: "role_has_permissions".to_owned(),
-                model_has_roles: "model_has_roles".to_owned(),
-            },
-            columns: Columns {
-                role_pivot_key: "role_id".to_owned(),
-                permission_pivot_key: "permission_id".to_owned(),
-                model_morph_key: "model_id".to_owned(),
-                target_morph_key: "target_id".to_owned(),
-                organisation_foreign_key: "organisation_id".to_owned(),
-            },
-            keys: Keys {
-                primary: KeyType::Id,
-                model_morph: KeyType::Id,
-                target_morph: KeyType::Id,
-                organisation: KeyType::Id,
-            },
-            organisation_enabled: false,
-            manage_existing_permissions_only: true,
-            redact_traces: None,
-            production: true,
-            log: DecisionLog {
-                enabled: false,
-                on: LogOn::Deny,
-            },
-            default_morph: "user".to_owned(),
-        }
+impl fmt::Display for LogOn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Deny => "deny",
+            Self::All => "all",
+        })
+    }
+}
+
+impl PbacConfig {
+    /// Every configured table and column name, each with the setting it comes from.
+    pub(crate) fn identifiers(&self) -> [(&'static str, &str); 9] {
+        [
+            ("tables.roles", &self.tables.roles),
+            ("tables.permissions", &self.tables.permissions),
+            (
+                "tables.role_has_permissions",
+                &self.tables.role_has_permissions,
+            ),
+            ("tables.model_has_roles", &self.tables.model_has_roles),
+            ("columns.role_pivot_key", &self.columns.role_pivot_key),
+            (
+                "columns.permission_pivot_key",
+                &self.columns.permission_pivot_key,
+            ),
+            ("columns.model_morph_key", &self.columns.model_morph_key),
+            ("columns.target_morph_key", &self.columns.target_morph_key),
+            (
+                "columns.organisation_foreign_key",
+                &self.columns.organisation_foreign_key,
+            ),
+        ]
     }
 }

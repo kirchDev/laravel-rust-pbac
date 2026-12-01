@@ -1,10 +1,10 @@
 # laravel-rust-pbac
 
-A Rust **library crate**, not an app: policy-based access control for [laravel-rust](https://docs.rs/laravel-rust) — roles, permissions, organisation scoping, a per-request cache, decision traces. Imported as `laravel_pbac`. There is no host app; the tests build a laravel-rust `Application` on in-memory SQLite.
+A Rust **library crate**, not an app: policy-based access control for [laravel-rust](https://docs.rs/laravel-rust) — roles, permissions, organisation scoping, a per-request cache, decision traces. Imported as `laravel_pbac`. It follows laravel-rust's package guide (https://laravel.com/rust/docs/packages). There is no host app: each test boots its own application from `tests/common/mod.rs` (`for_testing`, `#[laravel::test(app = …)]`) on in-memory SQLite.
 
 ## Commands
 
-- `cargo test --all-features`, `cargo fmt --all` (`--check` in CI), `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check`.
+- `cargo test`, `cargo fmt --all` (`--check` in CI), `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check`.
 - `pnpm check` / `check:fix` — oxlint + oxfmt over JS, JSON, YAML and Markdown, the TypeScript typecheck, and the permission-policy parity check.
 - The gate is `verify` in `.tituskirch-skills.json`.
 - Conventional Commits, enforced by commitlint. Never `--no-verify` unless asked. release-please cuts releases on `main`, and the release publishes to crates.io.
@@ -24,6 +24,9 @@ A Rust **library crate**, not an app: policy-based access control for [laravel-r
 - `Pbac::inspect` returning `None` means "not managed, the application decides" (`manage_existing_permissions_only`) — never deny there.
 - The migrations keep laravel-pbac's file names (`0001_01_01_<sequence>_<name>.rs`) and produce its schema for the same settings, so a shared database counts them as run. Don't rename them; a new migration takes the next sequence number.
 - Partial unique indexes exist where the driver supports them (PostgreSQL, SQLite); MySQL and MariaDB get the composite index. Raw SQL quotes configured identifiers through `migration::quote`.
-- The crate compiles only with one of `database-sqlite` / `database-postgres` / `database-mysql`; CI builds with `--all-features`.
+- The crate depends on `laravel-rust` with `database` only; the application picks the driver. A plain `cargo build` therefore fails: tests and Clippy with `--all-targets` get SQLite from the dev-dependency, while `cargo doc`, docs.rs and publishing pass `--features laravel-rust/database-sqlite`.
+- `build.rs` makes Cargo watch `database/migrations`; `migrations!` embeds the directory at compile time and would miss a new file otherwise.
+- Errors the package returns are `PbacError` variants with a `#[status]`; don't return a bare `anyhow` error.
+- A test that changes the package config uses a factory in `tests/common/mod.rs`; a test that needs booting to fail uses `common::unmigrated()`, because `refresh_database` migrates during boot.
 - Console output from `Console::info` and `Console::error` goes to stderr; assert it with `assert_error_output_contains`.
 - Code comments explain the why on their own terms — don't justify code by pointing at the PHP package.

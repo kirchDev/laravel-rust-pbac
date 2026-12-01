@@ -19,12 +19,12 @@ Rust 1.99+ (the crate's `rust-version`), Node 24+ and pnpm 12 — pinned in `Car
 git clone https://github.com/kirchDev/laravel-rust-pbac.git
 cd laravel-rust-pbac
 pnpm install   # wires the husky hooks
-cargo test --all-features
+cargo test
 ```
 
 ## Checks
 
-`cargo test --all-features`, `cargo fmt --all --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check` and `pnpm check` (`check:fix`). CI runs the same; keep them green. Husky runs lint-staged on every commit — don't `--no-verify` unless the maintainer asks.
+`cargo test`, `cargo fmt --all --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check` and `pnpm check` (`check:fix`). CI runs the same; keep them green. Husky runs lint-staged on every commit — don't `--no-verify` unless the maintainer asks.
 
 ## Branches & pull requests
 

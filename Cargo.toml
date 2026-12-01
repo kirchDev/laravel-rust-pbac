@@ -11,23 +11,27 @@ documentation = "https://docs.rs/laravel-rust-pbac"
 readme = "README.md"
 keywords = ["laravel", "authorization", "rbac", "permissions", "multi-tenant"]
 categories = ["web-programming", "authentication"]
-include = ["/src", "/database", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+include = [
+  "/src",
+  "/database",
+  "/build.rs",
+  "/README.md",
+  "/LICENSE",
+  "/CHANGELOG.md"
+]
 
 [lib]
 # Imported as `laravel_pbac`, the way `laravel-rust` is imported as `laravel`.
 name = "laravel_pbac"
 
-[features]
-# The application picks the database backend; the package forwards it to laravel-rust.
-database-sqlite = ["laravel-rust/database-sqlite"]
-database-postgres = ["laravel-rust/database-postgres"]
-database-mysql = ["laravel-rust/database-mysql"]
-
 [dependencies]
-anyhow = "1.0.105"
-laravel-rust = { version = "0.1.2", default-features = false }
+# `database` for the migrations; the application's own laravel-rust dependency picks the driver.
+laravel-rust = { version = "0.1.2", default-features = false, features = [
+  "database"
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2.0.21"
 tokio = { version = "1", features = ["rt"] }
 tracing = "0.1.44"
 
@@ -35,11 +39,11 @@ tracing = "0.1.44"
 laravel-rust = { version = "0.1.2", default-features = false, features = [
   "database-sqlite"
 ] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
   "fmt",
   "std"
 ] }
 
 [package.metadata.docs.rs]
-features = ["database-sqlite"]
+# Standing in for the application, which picks the driver.
+features = ["laravel-rust/database-sqlite"]

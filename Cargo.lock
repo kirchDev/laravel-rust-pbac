@@ -1817,7 +1817,6 @@ dependencies = [
  "sqlx-core",
  "tempfile",
  "thiserror",
- "time",
  "tokio",
  "tracing",
  "ulid",
@@ -2020,10 +2019,10 @@ dependencies = [
 name = "laravel-rust-pbac"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "laravel-rust",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
