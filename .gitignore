@@ -1,9 +1,15 @@
 # region gitignore-sync
-# stacks: core, git, node, vscode, intellij, macos, windows, linux, agents
+# stacks: core, agents, git, node, rust, vscode, intellij, macos, windows, linux
 # ─────────────────────────────────────────
 
 # region core@v1
 .DS_Store
+# endregion
+
+# region agents@v2
+.claude/settings.local.json
+.claude/worktrees/
+.codex/config.toml
 # endregion
 
 # region git@v1
@@ -29,6 +35,11 @@ coverage
 .eslintcache
 .npm
 *.tgz
+# endregion
+
+# region rust@v1
+/target
+**/*.rs.bk
 # endregion
 
 # region vscode@v1
@@ -83,11 +94,6 @@ $RECYCLE.BIN/
 .directory
 .Trash-*
 .nfs*
-# endregion
-
-# region agents@v1
-.claude/settings.local.json
-.claude/worktrees/
 # endregion
 
 # endregion
