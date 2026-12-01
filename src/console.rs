@@ -1,5 +1,6 @@
 use laravel::console::{Console, clap, command};
 
+use crate::error::PbacError;
 use crate::has_roles;
 use crate::key::Key;
 use crate::models::{Role, settings};
@@ -75,21 +76,25 @@ async fn change(
         (false, ..) => {
             return fail(
                 console,
-                "Organisations are disabled (PbacConfig::organisation_enabled), so --global and \
+                PbacError::InvalidScope(
+                    "Organisations are disabled (PbacConfig::organisation_enabled), so --global and \
                  --organisation do not apply. Drop the flag.",
+                ),
             );
         }
         (true, true, Some(_)) => {
             return fail(
                 console,
-                "Pass either --global or --organisation=<id>, not both.",
+                PbacError::InvalidScope("Pass either --global or --organisation=<id>, not both."),
             );
         }
         (true, false, None) => {
             return fail(
                 console,
-                "A scope is required: pass --global for a global role, or --organisation=<id> for an \
+                PbacError::InvalidScope(
+                    "A scope is required: pass --global for a global role, or --organisation=<id> for an \
                  organisation-bound one.",
+                ),
             );
         }
         (true, true, None) => None,
@@ -115,7 +120,7 @@ async fn change(
     };
     let role = match resolved {
         Ok(role) => role,
-        Err(error) => return fail(console, &error.to_string()),
+        Err(error) => return fail(console, error),
     };
 
     match change {
@@ -143,7 +148,7 @@ async fn change(
     Ok(())
 }
 
-fn fail(console: &mut Console, message: &str) -> laravel::Result<()> {
-    console.error(message);
-    Err(anyhow::anyhow!("{message}").into())
+fn fail(console: &mut Console, error: impl Into<laravel::Error> + ToString) -> laravel::Result<()> {
+    console.error(error.to_string());
+    Err(error.into())
 }

@@ -5,6 +5,7 @@ use laravel::model::Model;
 
 use crate::cache;
 use crate::config::PbacConfig;
+use crate::error::PbacError;
 use crate::key::Key;
 use crate::models::{Role, settings};
 use crate::organisation::current_organisation;
@@ -104,12 +105,11 @@ impl Role {
     /// matches, or when the query fails.
     pub async fn named(name: &str) -> laravel::Result<Self> {
         let organisation = if settings().organisation_enabled {
-            Some(current_organisation().ok_or_else(|| {
-                laravel::Error::from(anyhow::anyhow!(
-                    "Refusing to resolve role [{name}]: no active organisation. Use Role::global for a \
-                     global role, or run the call inside laravel_pbac::with_organisation."
-                ))
-            })?)
+            Some(
+                current_organisation().ok_or_else(|| PbacError::NoActiveOrganisation {
+                    name: name.to_owned(),
+                })?,
+            )
         } else {
             None
         };
@@ -131,6 +131,9 @@ impl Role {
 }
 
 fn not_found(name: &str, organisation: Option<&Key>) -> laravel::Error {
-    let scope = organisation.map_or_else(|| "global".to_owned(), ToString::to_string);
-    anyhow::anyhow!("Role [{name}] not found (organisation: {scope}).").into()
+    PbacError::RoleNotFound {
+        name: name.to_owned(),
+        scope: organisation.map_or_else(|| "global".to_owned(), ToString::to_string),
+    }
+    .into()
 }

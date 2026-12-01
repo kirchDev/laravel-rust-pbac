@@ -45,7 +45,10 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
 
+      # The application picks the database driver, so the crate builds with
+      # none of its own. Publishing verifies the build, and SQLite stands in
+      # for the application's driver while it does.
       - name: Publish
-        run: cargo publish --locked
+        run: cargo publish --locked --features laravel-rust/database-sqlite
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
