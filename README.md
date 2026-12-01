@@ -24,10 +24,10 @@ That's it. Tenant-aware authorization in one call, answered from a per-request c
 ## 📦 Installation
 
 ```bash
-cargo add laravel-rust-pbac --features database-postgres
+cargo add laravel-rust-pbac
 ```
 
-Pick the feature that matches your laravel-rust database: `database-sqlite`, `database-postgres` or `database-mysql`.
+The package brings no database driver of its own: it uses whichever one your application enables on `laravel-rust` (`database-sqlite`, `database-postgres` or `database-mysql`).
 
 Register the provider. It brings the config, the migrations, two console commands, the per-request cache and the `Pbac` service:
 
@@ -187,11 +187,17 @@ laravel_pbac::cached(async {
 }).await;
 ```
 
-Every write through the package — roles, permissions, grants, assignments — forgets the cache. A write that bypasses the package calls `laravel_pbac::forget_cached()`.
+Every write through the package — roles, permissions, grants, assignments — forgets the cache. A write that bypasses the package calls `laravel_pbac::forget_cached()`. To drop the middleware, remove it in your application's `with_middleware`: `middleware.remove::<laravel_pbac::cache_per_request>()`.
 
 ## 🔁 Sharing a database with laravel-pbac
 
 The migrations carry the same names, tables, columns and indexes as [laravel-pbac](https://github.com/kirchDev/laravel-pbac)'s for the same settings, so either application can migrate first. The one thing to align is the morph type: laravel-rust stores `user`, Laravel stores `App\Models\User` unless a morph map says otherwise. The [guide](docs/1.guides/2.share-a-database-with-laravel-pbac.md) walks through it.
+
+## 🚨 Errors and boot checks
+
+The package's own errors are a `PbacError` with an HTTP status attached: a role that isn't found answers **404**, a role looked up by name outside `with_organisation` while organisations are enabled answers **500** — that one is a bug in the calling code. Map either differently in your application's `with_errors`.
+
+The provider checks the configured table and column names when the application boots, so a name the migrations or queries couldn't use stops the deploy instead of failing the first request.
 
 ## 🧹 Cascade behaviour on delete
 
@@ -210,7 +216,7 @@ The host-model side is polymorphic (`model_type` + `model_id`), so no foreign ke
 | `organisation_enabled`                     | `PBAC_ORGANISATION_ENABLED`             | Organisation-bound roles. Default `false`.                          |
 | `manage_existing_permissions_only`         | `PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY` | Leave abilities without a permission row undecided. Default `true`. |
 | `redact_traces`                            | `PBAC_TRACE_REDACT`                     | Force trace redaction on or off. Default: redact in production.     |
-| `log.enabled` / `log.on`                   | `PBAC_TRACE_LOG` / `PBAC_TRACE_LOG_ON`  | Log decisions to the `pbac` tracing target.                         |
+| `log_decisions` / `log_on`                 | `PBAC_TRACE_LOG` / `PBAC_TRACE_LOG_ON`  | Log decisions to the `pbac` tracing target.                         |
 | `default_morph`                            | `PBAC_DEFAULT_MORPH`                    | Morph type the console commands assume. Default `user`.             |
 | `tables.*` / `columns.*`                   | —                                       | Table and column names. Set **before** migrating.                   |
 | `keys.*`                                   | —                                       | `Id` / `Uuid` / `Ulid` per key kind. Set **before** migrating.      |
@@ -226,7 +232,7 @@ Application::configure().with_config(|config, _| {
 
 ## 🤝 Contributing
 
-PRs welcome — branch off and target `dev`. Conventional Commits required (enforced via commitlint); husky lints and formats on `git commit`. `cargo test --all-features` runs the suite on in-memory SQLite — no host app required. Setup and the full set of checks: [CONTRIBUTING.md](CONTRIBUTING.md).
+PRs welcome — branch off and target `dev`. Conventional Commits required (enforced via commitlint); husky lints and formats on `git commit`. `cargo test` runs the suite on in-memory SQLite, each test on its own `#[laravel::test]` application — no host app required. Setup and the full set of checks: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > [!TIP]
 > Run `pnpm check:fix` (meta tooling) and `cargo fmt --all` before pushing — CI will catch what husky missed.
