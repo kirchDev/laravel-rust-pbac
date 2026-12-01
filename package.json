@@ -1,34 +1,29 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
-  "name": "scaffold",
-  "version": "0.6.0",
+  "name": "@kirchdev/laravel-rust-pbac",
+  "version": "0.0.0",
   "private": true,
-  "description": "Language-agnostic baseline template for new kirchDev repositories.",
+  "description": "Meta tooling (lint, format, commit hooks) for the laravel-rust-pbac crate. The crate itself is published to crates.io, not npm.",
   "keywords": [
-    "commitlint",
-    "conventional-commits",
-    "dependabot",
-    "github-template",
-    "husky",
-    "kirchdev",
-    "nodejs",
-    "oxfmt",
-    "oxlint",
-    "pnpm",
-    "release-please",
-    "scaffold",
-    "template",
-    "typescript"
+    "authorization",
+    "laravel",
+    "laravel-rust",
+    "multi-tenant",
+    "pbac",
+    "permissions",
+    "rbac",
+    "roles",
+    "rust"
   ],
-  "homepage": "https://github.com/TitusKirch/scaffold#readme",
+  "homepage": "https://github.com/kirchDev/laravel-rust-pbac#readme",
   "bugs": {
-    "url": "https://github.com/TitusKirch/scaffold/issues"
+    "url": "https://github.com/kirchDev/laravel-rust-pbac/issues"
   },
   "license": "MIT",
   "author": "Titus Kirch <titus.kirch@kirch.dev>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/TitusKirch/scaffold.git"
+    "url": "git+https://github.com/kirchDev/laravel-rust-pbac.git"
   },
   "type": "module",
   "scripts": {

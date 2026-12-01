@@ -62,8 +62,10 @@ body:
       label: Version & environment
       description: The versions and platform this happens on.
       placeholder: |
-        - Version / commit:
-        - Runtime (node / php / go / …):
+        - laravel-rust-pbac version / commit:
+        - laravel-rust version:
+        - Rust version (`rustc --version`):
+        - Database (SQLite / PostgreSQL / MySQL / MariaDB) and version:
         - OS:
     validations:
       required: true
