@@ -1,31 +1,47 @@
-# Contributing to scaffold
+# Contributing to laravel-rust-pbac
 
-This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating, you agree to uphold it.
+## Code of Conduct
+
+This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Reporting issues
 
-- **Questions, ideas, possible bugs**: the [Discord forum](https://discord.kirch.dev/).
-- **Confirmed bugs**: a [Bug report](https://github.com/TitusKirch/scaffold/issues/new?template=bug_report.yml), with a minimal reproduction.
-- **Features**: a [Feature request](https://github.com/TitusKirch/scaffold/issues/new?template=feature_request.yml).
-- **Security vulnerabilities**: **never** a public issue — follow [SECURITY.md](SECURITY.md).
+- **Bugs**: a [Bug report](https://github.com/kirchDev/laravel-rust-pbac/issues/new?template=bug_report.yml), ideally with a failing test.
+- **Features**: a [Feature request](https://github.com/kirchDev/laravel-rust-pbac/issues/new?template=feature_request.yml).
+- **Questions, ideas, maybe-bugs**: the [Discord forum](https://discord.kirch.dev/).
+- **Security vulnerabilities**: never a public issue — see [SECURITY.md](SECURITY.md).
 
 ## Development setup
 
-Requires Node **24+** and pnpm **12**. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — keep it green before you push; `pnpm check:fix` fixes lint and format.
+Rust 1.99+ (the crate's `rust-version`), Node 24+ and pnpm 12 — pinned in `Cargo.toml`, `.nvmrc` and `package.json`.
 
-## Branching & PRs
+```bash
+git clone https://github.com/kirchDev/laravel-rust-pbac.git
+cd laravel-rust-pbac
+pnpm install   # wires the husky hooks
+cargo test --all-features
+```
 
-1. Branch off `dev` and open the PR against `dev`. Never push to `main`.
-2. Conventional Commits, enforced by commitlint. Mark a breaking change with `!` or a `BREAKING CHANGE:` footer.
+## Checks
+
+`cargo test --all-features`, `cargo fmt --all --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check` and `pnpm check` (`check:fix`). CI runs the same; keep them green. Husky runs lint-staged on every commit — don't `--no-verify` unless the maintainer asks.
+
+## Branches & pull requests
+
+1. Branch off `dev` and target `dev`; `main` only receives promotions.
+2. Conventional Commits, enforced by commitlint. Breaking changes: `feat!:` or a `BREAKING CHANGE:` footer.
 3. One concern per PR.
-4. Changing a default? Update the README, this file or the comment beside it.
+4. Code changes need tests: a regression test for a fix, the happy path plus an edge case for a feature.
+5. Changing a default means updating the README, the `PbacConfig` docs and, where it applies, the migration.
 
-Husky lints and formats staged files on commit; if a hook fails, fix it and commit again — **no `--no-verify`** unless explicitly asked.
+## Agent instructions
 
-## AI agents
+Agent guidance lives in [AGENTS.md](AGENTS.md). Claude Code 2.1.277+ reads it directly, but only while no `CLAUDE.md` or `CLAUDE.local.md` sits in the working directory or above it — don't commit one.
 
-Agent guidance lives in [`AGENTS.md`](AGENTS.md). Claude Code (v2.1.277+) loads it only while no `CLAUDE.md` or `CLAUDE.local.md` sits in or above the working directory — don't add a `CLAUDE.md`.
+## Releases
+
+release-please on `main` turns `feat:`/`fix:` commits into a release PR; merging it tags the release, and the release workflow publishes the crate to crates.io.
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+Contributions are licensed under the [MIT License](LICENSE).

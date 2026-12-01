@@ -1,70 +1,29 @@
-# scaffold
+# laravel-rust-pbac
 
-A **GitHub template repository**: the meta layer (lint, format, hooks, CI, CodeQL, Dependabot, release-please, issue/PR templates, meta docs) every new kirchDev repo starts with. There is no application code, and downstream code can be any stack — so every default must make sense for _every_ repo created from it, not one project type.
-
-Why each default is set the way it is — the reasoning these rules leave out — is in `docs/1.concepts/`.
+A Rust **library crate**, not an app: policy-based access control for [laravel-rust](https://docs.rs/laravel-rust) — roles, permissions, organisation scoping, a per-request cache, decision traces. Imported as `laravel_pbac`. There is no host app; the tests build a laravel-rust `Application` on in-memory SQLite.
 
 ## Commands
 
-`pnpm check` is the gate (`lint` + `format` + `typecheck` + `check:policy`); CI runs the same script. There is no test suite. `pnpm format` only checks — fix with `pnpm format:fix` or `pnpm check:fix`. Every script: `package.json`.
+- `cargo test --all-features`, `cargo fmt --all` (`--check` in CI), `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check`.
+- `pnpm check` / `check:fix` — oxlint + oxfmt over JS, JSON, YAML and Markdown, the TypeScript typecheck, and the permission-policy parity check.
+- The gate is `verify` in `.tituskirch-skills.json`.
+- Conventional Commits, enforced by commitlint. Never `--no-verify` unless asked. release-please cuts releases on `main`, and the release publishes to crates.io.
 
-## Conventions
+## Architecture
 
-- **Node 24, pnpm 12**, pinned in `.nvmrc`, `engines` and `packageManager`. Keep `minimumReleaseAge: 4320` and `nodeLinker: isolated` in `pnpm-workspace.yaml`; leave `pmOnFail` unset (reason in the file).
-- **oxc, not eslint/prettier** — `.oxlintrc.json`, `.oxfmtrc.json`, rules deliberately minimal.
-- **TypeScript without a build step.** `scripts/check-policy-parity.ts` and the three `*.config.ts` run on Node's type stripping. `tsconfig.json` sets `erasableSyntaxOnly`: no enums, no parameter properties. A non-JS downstream repo drops `tsconfig.json`, the `typecheck` script and the types.
-- **Hooks:** Husky runs `lint-staged` on pre-commit and `commitlint` on commit-msg. `README.md` and `AGENTS.md` are free-form prose and stay out of `oxfmt`.
-- **Conventional Commits** via `@commitlint/config-conventional`. Never `--no-verify` unless asked.
-- **release-please** (`release-please-config.json`, `.release-please-manifest.json`, `release-please.yml`): `release-type: node`, `v`-prefixed tags. Downstream repos reset to `0.0.0` per README → _Resetting release-please_.
-- **Dependabot:** one grouped minor/patch PR per ecosystem, majors separate, 3-day cooldown. The security-update blocks in `.github/dependabot.yml` must never get `target-branch` (reason in the file).
+- `src/provider.rs` wires everything: the `PbacConfig` section, the migrations, the two `pbac:role:*` commands, the `cache_per_request` middleware and the `Pbac` singleton.
+- A check runs `Pbac::inspect` → the task-local cache (`src/cache.rs`), keyed on actor + ability + organisation + target → `query::actor_has_permission`, the single source of truth.
+- The active organisation is a tokio task-local (`src/organisation.rs`), set only by `with_organisation` / `without_organisation`.
+- Table names, column names and key types come from `PbacConfig` at run time — in the queries and in the migrations (`database/migrations/*.rs`, helpers in `src/migration.rs`). That is why `Role` and `Permission` are plain structs over `db::table`, not `#[model]`s, whose table is fixed at compile time.
+- `Key` binds per `KeyType` (`Key::bind`): a UUID binds as a UUID so PostgreSQL compares `uuid` columns without a cast.
 
-## Workflows are calls, not copies
+## Things that are easy to get wrong
 
-Every `.github/workflows/*.yml` is a stub calling a body in [`kirchDev/workflows`](https://github.com/kirchDev/workflows), pinned to a commit SHA with the version as a trailing comment; Dependabot raises the bumps.
-
-- **Never paste a body back in.** A stub that almost fits needs an input on the body or an own job beside the call — see `docs/1.guides/2.add-a-body.md` there.
-- A repo that publishes adds its own job to `release-please.yml`, gated on `needs.release-please.outputs.release-created`.
-- A compiled language goes into `codeql.yml`'s `languages` input, not a forked workflow.
-- `ci.yml` runs the `check` script, so a new check needs no workflow change.
-
-## Branching model
-
-`dev` is the integration branch: branch off and PR into `dev`; the promotion PR (`promotion-pr.yml`) rolls `dev` into `stage` if that branch exists, else into `main`; release-please releases from `main`.
-
-> [!IMPORTANT]
-> A repo created from this template has the `dev` config but **no `dev` branch**. Create it before the first Dependabot run — with `target-branch: 'dev'` pointing nowhere, Dependabot opens nothing.
-
-- Merge the promotion PR with a **merge commit, never a squash** — a squash collapses the `feat:`/`fix:` commits into one `chore:` and release-please cuts nothing.
-- **Main-only** is three removals: delete `promotion-pr.yml`, drop both `target-branch: 'dev'` lines from `.github/dependabot.yml`, set `pr.base` to `"main"` in `.tituskirch-skills.json`. Leave `dev` in the `ci.yml`/`codeql.yml` branch filters: a missing branch is a no-op, and without it PRs into `dev` get no CI.
-- A variant that only deletes stays documented here, never vendored as files.
-
-## Public vs private repos
-
-- **CodeQL** needs GitHub Advanced Security, free only on public repos. A private repo without GHAS deletes `codeql.yml` (likewise other GHAS-gated features).
-- **License:** public ships MIT (`LICENSE` + README footer). Private removes both and sets `"license": "UNLICENSED"` in `package.json`; `"private": true` already ships with the template.
-- **Discord:** `.github/ISSUE_TEMPLATE/config.yml` routes questions, ideas and possible bugs to the repo's Discord forum. A private repo has none — drop `contact_links`, optionally add a `question.yml`.
-
-## Agent setup
-
-- `.tituskirch-skills.json` configures the [TitusKirch skills](https://github.com/TitusKirch/skills); change it through the `tituskirch-skills-config` skill.
-- The skills are installed with `pnpm dlx skills add TitusKirch/skills`, never vendored. `pnpm skills:update` refreshes the project-scoped ones in `skills-lock.json`.
-- `.claude/settings.local.json` holds per-machine overrides and is gitignored.
-
-## Permission policy
-
-`.claude/settings.json` and `.codex/rules/default.rules` carry the same block list and **change together**. `pnpm check:policy` proves parity in both directions; test a single Codex rule with `codex execpolicy check --pretty --rules .codex/rules/default.rules -- <command>`.
-
-- **`deny` may be generous** and covers every stack kirchDev repos might grow into. It holds only what a mistaken "yes" cannot undo: wrecking the machine (`dd`, `mkfs`, `chmod -R`, `rm -rf /…`), tearing down remote state (`terraform destroy`, `gh repo delete`, …), or losing work without recovery (force-push, `reset --hard`, `stash drop`, `reflog expire`, `gc --prune=now`). Ordinary local development — `rm -rf node_modules`, `docker compose down -v`, `php artisan tinker`, deleting a remote branch — prompts instead.
-- **`allow` stays short:** only what runs many times per session — read-only git, `git push`, `ls`/`grep`/`rg`, the project's check scripts. Everything else prompts.
-- A gap the two rule languages force (string prefix vs. argv tokens, e.g. `Bash(aws iam delete-:*)`) must be declared in `DELIBERATE` in `scripts/check-policy-parity.ts` and in the rules header; the check fails on an undeclared and on a stale declaration.
-- Parity covers the same **spellings**, not completeness: neither file normalises flag order or case, sees flags before a subcommand (`docker compose -f x.yml down -v`), or knows which branch a push targets — protect release branches with branch protection.
-- Downstream repos keep `deny` as-is and swap the `pnpm` lines in `allow` for their stack.
-
-> [!IMPORTANT]
-> **Never allow a rule that runs arbitrary code** — `php artisan tinker --execute`, `pnpm exec turbo run`, `find . *`, a raw `pnpm dlx`, an SQL-executing MCP tool. One such rule voids the whole `deny` list.
-
-## Editing the template
-
-- Every `TitusKirch/scaffold` reference is a placeholder; keep them catchable by one `grep -rn "TitusKirch/scaffold"`.
-- READMEs and meta files follow `/write-readme`: centered hero, prescribed section emojis, the fixed MIT footer, GitHub callouts instead of plain blockquotes.
-- When a config choice is unclear, check `../forgemap`, the reference implementation.
+- Every write to roles, permissions, grants or assignments calls `cache::forget_cached()`. A new write path that skips it serves stale decisions for the rest of the request.
+- The organisation is part of the cache key. That is the tenant isolation — keep it.
+- `Pbac::inspect` returning `None` means "not managed, the application decides" (`manage_existing_permissions_only`) — never deny there.
+- The migrations keep laravel-pbac's file names (`0001_01_01_<sequence>_<name>.rs`) and produce its schema for the same settings, so a shared database counts them as run. Don't rename them; a new migration takes the next sequence number.
+- Partial unique indexes exist where the driver supports them (PostgreSQL, SQLite); MySQL and MariaDB get the composite index. Raw SQL quotes configured identifiers through `migration::quote`.
+- The crate compiles only with one of `database-sqlite` / `database-postgres` / `database-mysql`; CI builds with `--all-features`.
+- Console output from `Console::info` and `Console::error` goes to stderr; assert it with `assert_error_output_contains`.
+- Code comments explain the why on their own terms — don't justify code by pointing at the PHP package.
