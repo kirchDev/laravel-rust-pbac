@@ -1,0 +1,149 @@
+use laravel::console::{Console, clap, command};
+
+use crate::has_roles;
+use crate::key::Key;
+use crate::models::{Role, settings};
+use crate::organisation::with_organisation;
+use crate::target::Target;
+
+/// The arguments `pbac:role:assign` and `pbac:role:revoke` share.
+#[derive(clap::Args)]
+struct RoleArguments {
+    /// Key of the model that holds the role.
+    identifier: String,
+    /// Name of the role.
+    role: String,
+    /// Target the global role.
+    #[arg(long)]
+    global: bool,
+    /// Target the role bound to this organisation.
+    #[arg(long)]
+    organisation: Option<String>,
+    /// Morph type of the model, such as `user`. Defaults to `PbacConfig::default_morph`.
+    #[arg(long = "type")]
+    morph: Option<String>,
+}
+
+/// Assign a role to a model.
+#[derive(clap::Parser)]
+#[command(name = "pbac:role:assign")]
+pub struct AssignRole {
+    #[command(flatten)]
+    arguments: RoleArguments,
+}
+
+/// Revoke a role from a model.
+#[derive(clap::Parser)]
+#[command(name = "pbac:role:revoke")]
+pub struct RevokeRole {
+    #[command(flatten)]
+    arguments: RoleArguments,
+}
+
+#[command]
+impl AssignRole {
+    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        change(self.arguments, Change::Assign, console).await
+    }
+}
+
+#[command]
+impl RevokeRole {
+    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        change(self.arguments, Change::Revoke, console).await
+    }
+}
+
+enum Change {
+    Assign,
+    Revoke,
+}
+
+async fn change(
+    arguments: RoleArguments,
+    change: Change,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let config = settings();
+    let organisation = arguments
+        .organisation
+        .filter(|organisation| !organisation.is_empty());
+
+    // A scope is never inferred: a forgotten flag must not silently grant a global role.
+    let organisation = match (config.organisation_enabled, arguments.global, organisation) {
+        (false, false, None) => None,
+        (false, ..) => {
+            return fail(
+                console,
+                "Organisations are disabled (PbacConfig::organisation_enabled), so --global and \
+                 --organisation do not apply. Drop the flag.",
+            );
+        }
+        (true, true, Some(_)) => {
+            return fail(
+                console,
+                "Pass either --global or --organisation=<id>, not both.",
+            );
+        }
+        (true, false, None) => {
+            return fail(
+                console,
+                "A scope is required: pass --global for a global role, or --organisation=<id> for an \
+                 organisation-bound one.",
+            );
+        }
+        (true, true, None) => None,
+        (true, false, Some(organisation)) => {
+            Some(Key::parse(&organisation, config.keys.organisation))
+        }
+    };
+
+    let morph = arguments
+        .morph
+        .unwrap_or_else(|| config.default_morph.clone());
+    let actor = Target::from_key(
+        morph,
+        &Key::parse(&arguments.identifier, config.keys.model_morph),
+        config.keys.model_morph,
+    );
+
+    let resolved = match &organisation {
+        Some(organisation) => {
+            with_organisation(organisation.clone(), Role::named(&arguments.role)).await
+        }
+        None => Role::global(&arguments.role).await,
+    };
+    let role = match resolved {
+        Ok(role) => role,
+        Err(error) => return fail(console, &error.to_string()),
+    };
+
+    match change {
+        Change::Assign => has_roles::assign(actor.clone(), role).await?,
+        Change::Revoke => has_roles::remove(actor.clone(), role).await?,
+    }
+
+    let roles = has_roles::roles(actor).await?;
+    if roles.is_empty() {
+        console.info("No roles assigned.");
+    } else if config.organisation_enabled {
+        console.table(
+            ["Role", "Scope"],
+            roles.into_iter().map(|role| {
+                let scope = role.organisation_id.map_or_else(
+                    || "global".to_owned(),
+                    |organisation| organisation.to_string(),
+                );
+                [role.name, scope]
+            }),
+        );
+    } else {
+        console.table(["Role"], roles.into_iter().map(|role| [role.name]));
+    }
+    Ok(())
+}
+
+fn fail(console: &mut Console, message: &str) -> laravel::Result<()> {
+    console.error(message);
+    Err(anyhow::anyhow!("{message}").into())
+}
