@@ -14,7 +14,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: kirchDev/workflows/.github/workflows/_release-please.yml@c32ca1bf9458d159f6ef3481eee7dde8186a22be # v0.19.3
+    uses: kirchDev/workflows/.github/workflows/_release-please.yml@6d22afb8b470dddac65a53dbfa7a6363fb600d0f # v0.19.4
     secrets:
       BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
 
