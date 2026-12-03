@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 
 # A release publishes the crate to crates.io from the tag release-please cut.
-name: Release Please
+name: Release
 
 on:
   push:
