@@ -18,4 +18,4 @@ permissions:
 jobs:
   promotion-pr:
     name: Promotion PR
-    uses: kirchDev/workflows/.github/workflows/_promotion-pr.yml@c32ca1bf9458d159f6ef3481eee7dde8186a22be # v0.19.3
+    uses: kirchDev/workflows/.github/workflows/_promotion-pr.yml@6d22afb8b470dddac65a53dbfa7a6363fb600d0f # v0.19.4
