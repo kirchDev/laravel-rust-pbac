@@ -11,7 +11,7 @@ use crate::target::Target;
 
 /// The authorizer: decides whether an actor's roles grant an ability.
 ///
-/// laravel-rust has no global gate to hook into, so an application asks it from a policy:
+/// Laravel for Rust has no global gate to hook into, so an application asks it from a policy:
 ///
 /// ```ignore
 /// #[policy]
