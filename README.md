@@ -2,7 +2,7 @@
 
 # 🛡️ laravel-rust-pbac
 
-**Policy-based access control for [laravel-rust](https://docs.rs/laravel-rust) — roles, permissions, multi-tenant scoping and decision tracing, on the same schema as [laravel-pbac](https://github.com/kirchDev/laravel-pbac).**
+**Policy-based access control for [Laravel for Rust](https://docs.rs/laravel-rust) — roles, permissions, multi-tenant scoping and decision tracing, on the same schema as [laravel-pbac](https://github.com/kirchDev/laravel-pbac).**
 
 [![Crates.io](https://img.shields.io/crates/v/laravel-rust-pbac.svg?style=flat-square&color=4f46e5)](https://crates.io/crates/laravel-rust-pbac)
 [![Downloads](https://img.shields.io/crates/d/laravel-rust-pbac.svg?style=flat-square&color=4f46e5)](https://crates.io/crates/laravel-rust-pbac)
@@ -11,7 +11,7 @@
 [![MSRV](https://img.shields.io/crates/msrv/laravel-rust-pbac?style=flat-square&color=dea584)](https://crates.io/crates/laravel-rust-pbac)
 [![License: MIT](https://img.shields.io/crates/l/laravel-rust-pbac.svg?style=flat-square&color=10b981)](LICENSE)
 
-**Looking for Laravel (PHP) or Laravel Go?** → [laravel-pbac](https://github.com/kirchDev/laravel-pbac) · [laravel-go-pbac](https://github.com/kirchDev/laravel-go-pbac)
+**Looking for Laravel or Laravel for Go?** → [laravel-pbac](https://github.com/kirchDev/laravel-pbac) · [laravel-go-pbac](https://github.com/kirchDev/laravel-go-pbac)
 
 </div>
 
@@ -73,7 +73,7 @@ A grant can also target a single model: `role.give_permission_to("posts.delete",
 
 - **🎭 Roles & permissions** — grants for every model or for one target model, integer / UUID / ULID keys.
 - **🏢 Organisation/tenant scoping** — task-local, so a scope ends with the future it wraps and never leaks into another request.
-- **🚪 Policy integration** — `Pbac::access` returns a laravel-rust `Access`, ready for `#[policy]` methods.
+- **🚪 Policy integration** — `Pbac::access` returns a Laravel for Rust `Access`, ready for `#[policy]` methods.
 - **⚡ Per-request cache** — repeated checks in one request are free; every write through the package forgets it.
 - **🔍 Decision trace** — the steps behind every decision, redacted in production; optional structured logging.
 - **🧰 Configurable schema** — table names, column names and key types, read when the migrations run.
@@ -81,7 +81,7 @@ A grant can also target a single model: `role.give_permission_to("posts.delete",
 
 ## 🚪 Authorizing in policies
 
-laravel-rust has no global gate, so a policy asks PBAC and keeps its own rule for abilities PBAC doesn't manage:
+Laravel for Rust has no global gate, so a policy asks PBAC and keeps its own rule for abilities PBAC doesn't manage:
 
 ```rust
 use laravel::auth::{Access, policy};
@@ -193,7 +193,7 @@ Every write through the package — roles, permissions, grants, assignments — 
 
 ## 🔁 Sharing a database with laravel-pbac
 
-The migrations carry the same names, tables, columns and indexes as [laravel-pbac](https://github.com/kirchDev/laravel-pbac)'s for the same settings, so either application can migrate first. The one thing to align is the morph type: laravel-rust stores `user`, Laravel stores `App\Models\User` unless a morph map says otherwise. The [guide](docs/1.guides/2.share-a-database-with-laravel-pbac.md) walks through it.
+The migrations carry the same names, tables, columns and indexes as [laravel-pbac](https://github.com/kirchDev/laravel-pbac)'s for the same settings, so either application can migrate first. The one thing to align is the morph type: Laravel for Rust stores `user`, Laravel stores `App\Models\User` unless a morph map says otherwise. The [guide](docs/1.guides/2.share-a-database-with-laravel-pbac.md) walks through it.
 
 ## 🚨 Errors and boot checks
 
@@ -241,7 +241,7 @@ PRs welcome — branch off and target `dev`. Conventional Commits required (enfo
 
 ## 🛣️ Versioning
 
-[Semantic Versioning](https://semver.org/) via [release-please](https://github.com/googleapis/release-please) — see [CHANGELOG.md](CHANGELOG.md). laravel-rust is pre-1.0 as well, so a minor release of this crate may follow a breaking laravel-rust minor.
+[Semantic Versioning](https://semver.org/) via [release-please](https://github.com/googleapis/release-please) — see [CHANGELOG.md](CHANGELOG.md). The `laravel-rust` crate is pre-1.0 as well, so a minor release of this crate may follow a breaking minor release of `laravel-rust`.
 
 ## 📄 License
 
