@@ -1,6 +1,6 @@
 # laravel-rust-pbac
 
-A Rust **library crate**, not an app: policy-based access control for [laravel-rust](https://docs.rs/laravel-rust) — roles, permissions, organisation scoping, a per-request cache, decision traces. Imported as `laravel_pbac`. It follows laravel-rust's package guide (https://laravel.com/rust/docs/packages). There is no host app: each test boots its own application from `tests/common/mod.rs` (`for_testing`, `#[laravel::test(app = …)]`) on in-memory SQLite.
+A Rust **library crate**, not an app: policy-based access control for [Laravel for Rust](https://docs.rs/laravel-rust) — roles, permissions, organisation scoping, a per-request cache, decision traces. Imported as `laravel_pbac`. It follows Laravel for Rust's package guide (https://laravel.com/rust/docs/packages). There is no host app: each test boots its own application from `tests/common/mod.rs` (`for_testing`, `#[laravel::test(app = …)]`) on in-memory SQLite.
 
 ## Commands
 

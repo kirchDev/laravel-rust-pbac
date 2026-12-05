@@ -1,4 +1,4 @@
-//! Policy-based access control for [laravel-rust](https://docs.rs/laravel-rust): roles,
+//! Policy-based access control for [Laravel for Rust](https://docs.rs/laravel-rust): roles,
 //! permissions, organisation-scoped authorization and decision traces.
 //!
 //! The schema matches [`kirchdev/laravel-pbac`](https://github.com/kirchDev/laravel-pbac), so a

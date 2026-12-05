@@ -8,7 +8,7 @@ use crate::key::Key;
 
 /// A model as PBAC stores it: its morph type and its key.
 ///
-/// The morph type is laravel-rust's `Meta::morph`: the struct name in snake case unless
+/// The morph type is Laravel for Rust's `Meta::morph`: the struct name in snake case unless
 /// `#[model(morph = "..")]` sets one.
 #[derive(Clone, Debug)]
 pub struct Target {

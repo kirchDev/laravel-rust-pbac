@@ -1,4 +1,4 @@
-//! laravel-rust has no global gate, so PBAC reaches policies by being called from them.
+//! Laravel for Rust has no global gate, so PBAC reaches policies by being called from them.
 
 mod common;
 
