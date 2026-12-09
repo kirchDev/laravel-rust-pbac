@@ -26,6 +26,7 @@ A Rust **library crate**, not an app: policy-based access control for [Laravel f
 - The migrations keep laravel-pbac's file names (`0001_01_01_<sequence>_<name>.rs`) and produce its schema for the same settings, so a shared database counts them as run. Don't rename them; a new migration takes the next sequence number.
 - Uniqueness over a nullable column needs a partial index (PostgreSQL, SQLite) or a generated column (MySQL, MariaDB); each migration does what laravel-pbac does on that driver. Raw SQL quotes configured identifiers through `migration::quote`.
 - A migration checks everything that can stop it before its first change: MySQL and MariaDB commit each schema change on its own.
+- `scripts/schema-parity/run.sh` compares the tables with laravel-pbac's on the four databases. Run it after touching a migration.
 - The crate depends on `laravel-rust` with `database` only; the application picks the driver. A plain `cargo build` therefore fails: tests and Clippy with `--all-targets` get SQLite from the dev-dependency, while `cargo doc`, docs.rs and publishing pass `--features laravel-rust/database-sqlite`.
 - `build.rs` makes Cargo watch `database/migrations`; `migrations!` embeds the directory at compile time and would miss a new file otherwise.
 - Errors the package returns are `PbacError` variants with a `#[status]`; don't return a bare `anyhow` error.
