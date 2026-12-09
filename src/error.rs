@@ -3,25 +3,33 @@ use laravel::errors::Status;
 /// The errors the package's own operations return, each with its HTTP status.
 #[derive(Debug, thiserror::Error, Status)]
 pub enum PbacError {
-    /// A role was looked up by name while organisations are enabled, outside
-    /// [`with_organisation`](crate::with_organisation). The lookup never falls back to a global
-    /// role, so this is a bug in the calling code.
-    #[error(
-        "Refusing to resolve role [{name}]: no active organisation. Use Role::global for a global \
-         role, or run the call inside laravel_pbac::with_organisation."
-    )]
+    /// A role call left its place open while no context was active. The call never falls back
+    /// to global roles, so this is a bug in the calling code.
+    #[error("No active context. Name a context or pass Place::Global.")]
     #[status(500)]
-    NoActiveOrganisation { name: String },
+    NoActiveContext,
 
-    /// No role has this name in the scope it was looked up in.
-    #[error("Role [{name}] not found (organisation: {scope}).")]
+    /// A role call left its place open while several contexts were active, so it can't tell
+    /// which one is meant.
+    #[error("Several active contexts. Name a context or pass Place::Global.")]
+    #[status(500)]
+    SeveralActiveContexts,
+
+    /// [`with_contexts`](crate::with_contexts) was given two copies of one model whose columns
+    /// differ, so it can't tell which one is current.
+    #[error("Context [{context}] was passed twice with different attributes.")]
+    #[status(500)]
+    ConflictingContexts { context: String },
+
+    /// No role has this name or key in the place it was looked up in.
+    #[error("Role [{role}] not found in {place}.")]
     #[status(404)]
-    RoleNotFound { name: String, scope: String },
+    RoleNotFound { role: String, place: String },
 
-    /// A console command was given a scope flag that the organisation setting rules out.
+    /// A console command was not told one place: `--global`, or a context type and id.
     #[error("{0}")]
     #[status(422)]
-    InvalidScope(&'static str),
+    InvalidPlace(&'static str),
 
     /// A table or column name in [`PbacConfig`](crate::PbacConfig) can't be used. Found at boot.
     #[error("PbacConfig::{setting} is invalid: {reason}")]
@@ -29,5 +37,42 @@ pub enum PbacError {
     InvalidConfig {
         setting: &'static str,
         reason: String,
+    },
+
+    /// The database still holds roles of an organisation, and the migration doesn't know which
+    /// model the organisations are.
+    #[error(
+        "{roles} role(s) still belong to an organisation. Set PbacConfig::upgrade.organisation_morph \
+         to the morph type of the organisation model, then migrate again. Nothing was changed."
+    )]
+    #[status(500)]
+    MissingOrganisationMorph { roles: i64 },
+
+    /// Several roles without an organisation share a name, which global roles can't.
+    #[error(
+        "Conflicting roles: {names}. Rename or merge them, then migrate again. Nothing was changed."
+    )]
+    #[status(500)]
+    ConflictingRoles { names: String },
+
+    /// An identity column has a type the migration can't convert to an exact comparison.
+    #[error("Convert the custom identity column {table}.{column} to {collation} before migrating.")]
+    #[status(500)]
+    CustomIdentityColumn {
+        table: String,
+        column: String,
+        collation: &'static str,
+    },
+
+    /// A foreign key of the application points at a key whose collation the migration changes.
+    #[error(
+        "Coordinate the application foreign key {table}.{column} with the collation change to \
+         {parent}.id before migrating."
+    )]
+    #[status(500)]
+    ForeignKeyInTheWay {
+        table: String,
+        column: String,
+        parent: String,
     },
 }

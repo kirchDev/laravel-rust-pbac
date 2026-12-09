@@ -3,9 +3,9 @@ use serde_json::json;
 
 use crate::cache;
 use crate::config::{LogOn, PbacConfig};
+use crate::context::{Context, active_contexts, effective};
 use crate::decision::{Decision, DecisionTrace};
 use crate::models::Permission;
-use crate::organisation::current_organisation;
 use crate::query;
 use crate::target::Target;
 
@@ -48,12 +48,16 @@ impl Pbac {
 
     /// Decide whether `actor` may use `ability`, for every model or on `target`.
     ///
+    /// Global roles always count. A role with a context counts while its context is active
+    /// ([`with_contexts`](crate::with_contexts)) and, when `target` names its contexts
+    /// ([`Target::in_contexts`]), is among those too.
+    ///
     /// Returns `None` when no permission is named `ability` and
     /// [`manage_existing_permissions_only`](PbacConfig::manage_existing_permissions_only) is on:
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
     /// Inside [`cached`](crate::cached) — every request, through the provider's middleware — a
-    /// repeated check is answered from memory.
+    /// repeated check is answered from memory, except inside a database transaction.
     ///
     /// # Errors
     ///
@@ -65,13 +69,16 @@ impl Pbac {
         target: Option<Target>,
     ) -> laravel::Result<Option<Decision>> {
         let actor = Target::of(actor);
-        let key = cache_key(&actor, ability, target.as_ref());
-        if let Some(decision) = cache::decision(&key) {
+        let contexts = effective(target.as_ref().and_then(Target::contexts));
+        let key = cache_key(&actor, ability, &contexts, target.as_ref());
+        if let Some(decision) = cache::decision(&key).await {
             return Ok(decision);
         }
 
-        let decision = self.decide(&actor, ability, target.as_ref()).await?;
-        cache::remember_decision(key, decision.as_ref());
+        let decision = self
+            .decide(&actor, ability, target.as_ref(), &contexts)
+            .await?;
+        cache::remember_decision(key, decision.as_ref()).await;
         if let Some(decision) = &decision {
             self.log(&actor, ability, decision);
         }
@@ -83,6 +90,7 @@ impl Pbac {
         actor: &Target,
         ability: &str,
         target: Option<&Target>,
+        contexts: &[Context],
     ) -> laravel::Result<Option<Decision>> {
         let mut trace = DecisionTrace::new(self.redact_traces);
 
@@ -92,14 +100,26 @@ impl Pbac {
                 .then(|| Decision::deny("pbac.permission_not_found", trace)));
         };
 
-        let allowed =
-            query::actor_has_permission(actor, &permission.id, target, &self.config).await?;
+        let grant =
+            query::granting_role(actor, &permission.id, target, contexts, &self.config).await?;
+        if let Some(role) = &grant {
+            let context = role.context.as_ref();
+            trace.add(
+                "role_permission_grant",
+                json!({
+                    "role_id": role.id,
+                    "role": role.name,
+                    "context_type": context.map(Context::morph),
+                    "context_id": context.map(Context::id),
+                }),
+            );
+        }
         trace.add(
             "role_permission_query",
-            json!({ "allowed": allowed, "targeted": target.is_some() }),
+            json!({ "allowed": grant.is_some(), "targeted": target.is_some() }),
         );
 
-        Ok(Some(if allowed {
+        Ok(Some(if grant.is_some() {
             trace.add("role_permission_allowed", json!({}));
             Decision::allow("pbac.role_permission_allowed", trace)
         } else {
@@ -112,14 +132,18 @@ impl Pbac {
         if !self.config.log_decisions || (self.config.log_on == LogOn::Deny && decision.allowed()) {
             return;
         }
-        let organisation = current_organisation().map(|organisation| organisation.to_string());
+        let contexts = active_contexts()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
         tracing::info!(
             target: "pbac",
             allowed = decision.allowed(),
             reason = decision.reason(),
             ability,
             actor = %actor,
-            organisation = organisation.as_deref(),
+            contexts,
             trace = %decision.trace().formatted(),
             "pbac.decision"
         );
@@ -161,11 +185,24 @@ impl Pbac {
     }
 }
 
-/// Everything a decision depends on. The organisation is part of it, so a decision made in one
-/// organisation is never reused in another.
-fn cache_key(actor: &Target, ability: &str, target: Option<&Target>) -> String {
-    let organisation =
-        current_organisation().map_or_else(String::new, |organisation| organisation.to_string());
-    let target = target.map_or_else(String::new, ToString::to_string);
-    format!("{actor}\u{0}{ability}\u{0}{organisation}\u{0}{target}")
+/// Everything a decision depends on. The contexts that count for the check are part of it, so a
+/// decision made with one set is never reused with another.
+fn cache_key(
+    actor: &Target,
+    ability: &str,
+    contexts: &[Context],
+    target: Option<&Target>,
+) -> String {
+    let contexts: Vec<[&str; 2]> = contexts
+        .iter()
+        .map(|context| [context.morph(), context.id()])
+        .collect();
+    json!([
+        actor.morph(),
+        actor.id(),
+        ability,
+        contexts,
+        target.map(|target| [target.morph(), target.id()]),
+    ])
+    .to_string()
 }

@@ -1,7 +1,11 @@
+use std::fmt;
+
 use laravel::db::{self, AnyRow, Builder, Condition, FromRow, IntoExpr, Values, col};
 
 use crate::cache;
 use crate::config::PbacConfig;
+use crate::context::{Context, Place, describe};
+use crate::error::PbacError;
 use crate::key::Key;
 use crate::target::Target;
 
@@ -11,13 +15,71 @@ pub(crate) fn settings() -> PbacConfig {
     laravel::config().section::<PbacConfig>().clone()
 }
 
-/// A role. `organisation_id` is `None` for a global role, and always `None` while organisations
-/// are disabled.
+/// A role. It is global, or it belongs to one model — its context — for as long as it exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
     pub id: Key,
-    pub organisation_id: Option<Key>,
+    /// The model the role belongs to, `None` for a global role.
+    pub context: Option<Context>,
     pub name: String,
+}
+
+/// A role as a role call names it: by name or by key. Either is looked up in the call's place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleRef {
+    Name(String),
+    Id(Key),
+}
+
+impl fmt::Display for RoleRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(name) => f.write_str(name),
+            Self::Id(id) => write!(f, "{id}"),
+        }
+    }
+}
+
+impl From<&str> for RoleRef {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_owned())
+    }
+}
+
+impl From<String> for RoleRef {
+    fn from(name: String) -> Self {
+        Self::Name(name)
+    }
+}
+
+impl From<&String> for RoleRef {
+    fn from(name: &String) -> Self {
+        Self::Name(name.clone())
+    }
+}
+
+impl From<Key> for RoleRef {
+    fn from(id: Key) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<&Key> for RoleRef {
+    fn from(id: &Key) -> Self {
+        Self::Id(id.clone())
+    }
+}
+
+impl From<Role> for RoleRef {
+    fn from(role: Role) -> Self {
+        Self::Id(role.id)
+    }
+}
+
+impl From<&Role> for RoleRef {
+    fn from(role: &Role) -> Self {
+        Self::Id(role.id.clone())
+    }
 }
 
 /// A permission, which a role is granted for every model or for one target model.
@@ -29,13 +91,11 @@ pub struct Permission {
 
 impl FromRow for Role {
     fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+        let morph: Option<String> = row.try_get("context_type")?;
+        let id: Option<String> = row.try_get("context_id")?;
         Ok(Self {
             id: row.try_get("id")?,
-            organisation_id: if row.column_names().contains(&"organisation_id") {
-                row.try_get::<Option<Key>>("organisation_id")?
-            } else {
-                None
-            },
+            context: morph.zip(id).map(|(morph, id)| Context::new(morph, id)),
             name: row.try_get("name")?,
         })
     }
@@ -77,14 +137,14 @@ impl Permission {
     ///
     /// Fails when the query fails.
     pub async fn find_by_name(name: &str) -> laravel::Result<Option<Self>> {
-        if let Some(permission) = cache::permission(name) {
+        if let Some(permission) = cache::permission(name).await {
             return Ok(permission);
         }
         let permission = Self::query(&settings())
             .filter(col("name").eq(name))
             .first::<Self>()
             .await?;
-        cache::remember_permission(name, permission.as_ref());
+        cache::remember_permission(name, permission.as_ref()).await;
         Ok(permission)
     }
 
@@ -112,46 +172,57 @@ impl Permission {
     }
 }
 
-impl Role {
-    fn query(config: &PbacConfig) -> Builder {
-        let query = db::table(config.tables.roles.as_str());
-        if config.organisation_enabled {
-            query.select((
-                "id",
-                col(config.columns.organisation_foreign_key.as_str()).alias("organisation_id"),
-                "name",
-            ))
-        } else {
-            query.select(["id", "name"])
+/// The columns a [`Role`] is read from, of the roles table under the name `table`.
+pub(crate) fn role_columns(table: &str) -> [String; 4] {
+    ["id", "name", "context_type", "context_id"].map(|column| format!("{table}.{column}"))
+}
+
+/// The roles of `context`, or the global roles for `None`.
+pub(crate) fn in_context(table: &str, context: Option<&Context>) -> Condition {
+    match context {
+        None => col(format!("{table}.context_type")).is_null(),
+        Some(context) => {
+            col(format!("{table}.context_type")).eq(context.morph().to_owned())
+                & col(format!("{table}.context_id")).eq(context.id().to_owned())
         }
     }
+}
 
-    fn in_scope(organisation: Option<&Key>, config: &PbacConfig) -> Option<Condition> {
-        config.organisation_enabled.then(|| {
-            col(config.columns.organisation_foreign_key.as_str())
-                .eq(Key::bind_option(organisation, config.keys.organisation))
-        })
+impl Role {
+    fn query(config: &PbacConfig) -> Builder {
+        let roles = config.tables.roles.as_str();
+        db::table(roles).select(role_columns(roles))
     }
 
-    /// Find the role named `name` in `organisation`, or the global one for `None`. With
-    /// organisations disabled, `organisation` is ignored.
+    async fn find_in(
+        role: &RoleRef,
+        context: Option<&Context>,
+        config: &PbacConfig,
+    ) -> laravel::Result<Option<Self>> {
+        let query = Self::query(config).filter(in_context(&config.tables.roles, context));
+        match role {
+            RoleRef::Name(name) => query.filter(col("name").eq(name.clone())),
+            RoleRef::Id(id) => query.filter(col("id").eq(id.bind(config.keys.primary))),
+        }
+        .first()
+        .await
+    }
+
+    /// Find the role named `name` among the roles of `place`.
     ///
     /// # Errors
     ///
-    /// Fails when the query fails.
+    /// Fails when `place` is [`Place::Active`] and not exactly one context is active, or when the
+    /// query fails.
     pub async fn find_by_name(
         name: &str,
-        organisation: Option<Key>,
+        place: impl Into<Place>,
     ) -> laravel::Result<Option<Self>> {
-        let config = settings();
-        let mut query = Self::query(&config).filter(col("name").eq(name));
-        if let Some(scope) = Self::in_scope(organisation.as_ref(), &config) {
-            query = query.filter(scope);
-        }
-        query.first().await
+        let context = place.into().resolve()?;
+        Self::find_in(&name.into(), context.as_ref(), &settings()).await
     }
 
-    /// Find the role with the key `id`.
+    /// Find the role with the key `id`, wherever it belongs.
     ///
     /// # Errors
     ///
@@ -164,29 +235,86 @@ impl Role {
             .await
     }
 
-    /// Find the role named `name` in `organisation`, or create it.
+    /// Find `role`, a name or a key, among the roles of `place`. The lookup never leaves the
+    /// place, so a role of the same name elsewhere is not found.
     ///
     /// # Errors
     ///
-    /// Fails when a query fails.
-    pub async fn find_or_create(name: &str, organisation: Option<Key>) -> laravel::Result<Self> {
-        if let Some(role) = Self::find_by_name(name, organisation.clone()).await? {
+    /// Fails when `place` is [`Place::Active`] and not exactly one context is active, when the
+    /// place has no such role, or when the query fails.
+    pub async fn resolve(
+        role: impl Into<RoleRef>,
+        place: impl Into<Place>,
+    ) -> laravel::Result<Self> {
+        let (role, place) = (role.into(), place.into());
+        let context = place.resolve()?;
+        Self::resolve_in(&role, context.as_ref(), &settings()).await
+    }
+
+    pub(crate) async fn resolve_in(
+        role: &RoleRef,
+        context: Option<&Context>,
+        config: &PbacConfig,
+    ) -> laravel::Result<Self> {
+        Self::find_in(role, context, config).await?.ok_or_else(|| {
+            PbacError::RoleNotFound {
+                role: role.to_string(),
+                place: describe(context),
+            }
+            .into()
+        })
+    }
+
+    /// Find the role named `name` in the one active context.
+    ///
+    /// The lookup never falls back to a global role, so a forgotten context can't silently pick
+    /// one of the same name. [`Role::global`] finds a global role.
+    ///
+    /// # Errors
+    ///
+    /// Fails when none or several contexts are active, when no role matches, or when the query
+    /// fails.
+    pub async fn named(name: &str) -> laravel::Result<Self> {
+        Self::resolve(name, Place::Active).await
+    }
+
+    /// Find the global role named `name`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no global role has that name, or when the query fails.
+    pub async fn global(name: &str) -> laravel::Result<Self> {
+        Self::resolve(name, Place::Global).await
+    }
+
+    /// Find the role named `name` among the roles of `place`, or create it there. A role keeps
+    /// the place it was created in.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `place` is [`Place::Active`] and not exactly one context is active, or when a
+    /// query fails.
+    pub async fn find_or_create(name: &str, place: impl Into<Place>) -> laravel::Result<Self> {
+        let context = place.into().resolve()?;
+        let config = settings();
+        if let Some(role) = Self::find_in(&name.into(), context.as_ref(), &config).await? {
             return Ok(role);
         }
-        let config = settings();
-        let organisation = organisation.filter(|_| config.organisation_enabled);
-        let mut row = Values::new().set("name", name.to_owned());
-        if config.organisation_enabled {
-            row = row.set(
-                &config.columns.organisation_foreign_key,
-                Key::bind_option(organisation.as_ref(), config.keys.organisation),
+        let row = Values::new()
+            .set("name", name.to_owned())
+            .set(
+                "context_type",
+                context.as_ref().map(|context| context.morph().to_owned()),
+            )
+            .set(
+                "context_id",
+                context.as_ref().map(|context| context.id().to_owned()),
             );
-        }
         let id = insert(&config.tables.roles, row, &config).await?;
         cache::forget_cached();
         Ok(Self {
             id,
-            organisation_id: organisation,
+            context,
             name: name.to_owned(),
         })
     }

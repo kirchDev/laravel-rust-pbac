@@ -1,10 +1,10 @@
 use laravel::console::{Console, clap, command};
 
+use crate::context::{Context, Place, describe};
 use crate::error::PbacError;
 use crate::has_roles;
 use crate::key::Key;
-use crate::models::{Role, settings};
-use crate::organisation::with_organisation;
+use crate::models::{RoleRef, settings};
 use crate::target::Target;
 
 /// The arguments `pbac:role:assign` and `pbac:role:revoke` share.
@@ -14,13 +14,17 @@ struct RoleArguments {
     identifier: String,
     /// Name of the role.
     role: String,
-    /// Target the global role.
+    /// Look the role up among the global roles.
     #[arg(long)]
     global: bool,
-    /// Target the role bound to this organisation.
+    /// Morph type of the model the role belongs to, such as `organisation`. Needs --context-id.
     #[arg(long)]
-    organisation: Option<String>,
-    /// Morph type of the model, such as `user`. Defaults to `PbacConfig::default_morph`.
+    context_type: Option<String>,
+    /// Key of the model the role belongs to. Needs --context-type.
+    #[arg(long)]
+    context_id: Option<String>,
+    /// Morph type of the model that holds the role, such as `user`. Defaults to
+    /// `PbacConfig::default_morph`.
     #[arg(long = "type")]
     morph: Option<String>,
 }
@@ -60,47 +64,41 @@ enum Change {
     Revoke,
 }
 
+/// The one place the flags name. A place is never inferred: a forgotten flag must not silently
+/// pick a global role.
+fn place(arguments: &RoleArguments) -> Result<Place, PbacError> {
+    fn given(value: Option<&String>) -> Option<&str> {
+        value.map(String::as_str).filter(|value| !value.is_empty())
+    }
+    match (
+        arguments.global,
+        given(arguments.context_type.as_ref()),
+        given(arguments.context_id.as_ref()),
+    ) {
+        (true, None, None) => Ok(Place::Global),
+        (true, ..) => Err(PbacError::InvalidPlace(
+            "Pass either --global or --context-type=<type> --context-id=<id>, not both.",
+        )),
+        (false, Some(morph), Some(id)) => Ok(Place::Context(Context::new(morph, id))),
+        (false, None, None) => Err(PbacError::InvalidPlace(
+            "A place is required: pass --global for a global role, or --context-type=<type> \
+             --context-id=<id> for a role of that context.",
+        )),
+        (false, ..) => Err(PbacError::InvalidPlace(
+            "--context-type and --context-id need each other.",
+        )),
+    }
+}
+
 async fn change(
     arguments: RoleArguments,
     change: Change,
     console: &mut Console,
 ) -> laravel::Result<()> {
     let config = settings();
-    let organisation = arguments
-        .organisation
-        .filter(|organisation| !organisation.is_empty());
-
-    // A scope is never inferred: a forgotten flag must not silently grant a global role.
-    let organisation = match (config.organisation_enabled, arguments.global, organisation) {
-        (false, false, None) => None,
-        (false, ..) => {
-            return fail(
-                console,
-                PbacError::InvalidScope(
-                    "Organisations are disabled (PbacConfig::organisation_enabled), so --global and \
-                 --organisation do not apply. Drop the flag.",
-                ),
-            );
-        }
-        (true, true, Some(_)) => {
-            return fail(
-                console,
-                PbacError::InvalidScope("Pass either --global or --organisation=<id>, not both."),
-            );
-        }
-        (true, false, None) => {
-            return fail(
-                console,
-                PbacError::InvalidScope(
-                    "A scope is required: pass --global for a global role, or --organisation=<id> for an \
-                 organisation-bound one.",
-                ),
-            );
-        }
-        (true, true, None) => None,
-        (true, false, Some(organisation)) => {
-            Some(Key::parse(&organisation, config.keys.organisation))
-        }
+    let place = match place(&arguments) {
+        Ok(place) => place,
+        Err(error) => return fail(console, error),
     };
 
     let morph = arguments
@@ -112,38 +110,25 @@ async fn change(
         config.keys.model_morph,
     );
 
-    let resolved = match &organisation {
-        Some(organisation) => {
-            with_organisation(organisation.clone(), Role::named(&arguments.role)).await
-        }
-        None => Role::global(&arguments.role).await,
+    let role = RoleRef::Name(arguments.role);
+    let changed = match change {
+        Change::Assign => has_roles::assign(actor.clone(), role, place).await,
+        Change::Revoke => has_roles::remove(actor.clone(), role, place).await,
     };
-    let role = match resolved {
-        Ok(role) => role,
-        Err(error) => return fail(console, error),
-    };
-
-    match change {
-        Change::Assign => has_roles::assign(actor.clone(), role).await?,
-        Change::Revoke => has_roles::remove(actor.clone(), role).await?,
+    if let Err(error) = changed {
+        return fail(console, error);
     }
 
     let roles = has_roles::roles(actor).await?;
     if roles.is_empty() {
         console.info("No roles assigned.");
-    } else if config.organisation_enabled {
-        console.table(
-            ["Role", "Scope"],
-            roles.into_iter().map(|role| {
-                let scope = role.organisation_id.map_or_else(
-                    || "global".to_owned(),
-                    |organisation| organisation.to_string(),
-                );
-                [role.name, scope]
-            }),
-        );
     } else {
-        console.table(["Role"], roles.into_iter().map(|role| [role.name]));
+        console.table(
+            ["Role", "Context"],
+            roles
+                .into_iter()
+                .map(|role| [role.name, describe(role.context.as_ref())]),
+        );
     }
     Ok(())
 }
