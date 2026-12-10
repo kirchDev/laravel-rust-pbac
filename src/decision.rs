@@ -47,7 +47,8 @@ impl Decision {
         &self.trace
     }
 
-    /// The decision as a laravel-rust [`Access`](laravel::auth::Access), for a policy method to return.
+    /// The decision as a Laravel for Rust [`Access`](laravel::auth::Access),
+    /// ready to return from a policy method.
     #[must_use]
     pub fn access(&self) -> laravel::auth::Access {
         if self.allowed {
