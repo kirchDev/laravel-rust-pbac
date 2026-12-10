@@ -168,8 +168,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         }
     }
 
-    // MariaDB refuses to change a referenced CHAR column even with foreign key checks off.
-    if driver == Driver::MariaDb {
+    // MariaDB rejects collation changes on referenced keys. MySQL rejects changing them from
+    // character to binary storage even with foreign key checks off.
+    let rebuild_keys = driver == Driver::MariaDb || exact == Exact::Binary;
+    if rebuild_keys {
         for (parent, child, key) in references {
             if !changing(parent, "id") && !changing(child, key) {
                 continue;
@@ -197,7 +199,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     statement(tx, "SET FOREIGN_KEY_CHECKS = 1".to_owned()).await?;
     converted?;
 
-    if driver == Driver::MariaDb {
+    if rebuild_keys {
         for (parent, child, key) in references {
             let foreign = tx.schema().foreign_keys(child).await?;
             let kept = foreign

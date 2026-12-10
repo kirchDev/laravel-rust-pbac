@@ -17,36 +17,45 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         "policy_id"
     };
 
-    // A text key references the permissions key, and MySQL needs both sides in one collation.
-    let collation = if binary && kind != KeyType::Id {
+    // Both sides of the foreign key must use the parent key's collation or binary storage.
+    let parent = if binary && kind != KeyType::Id {
         rows(
             tx,
-            "SELECT COLLATION_NAME FROM information_schema.COLUMNS \
+            "SELECT COLUMN_TYPE, COLLATION_NAME FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'id'"
                 .to_owned(),
             &[tables.permissions.as_str()],
         )
         .await?
         .into_iter()
-        .flatten()
-        .flatten()
         .next()
     } else {
         None
     };
+    let (binary_length, collation) = match parent.as_deref() {
+        Some([Some(column_type), collation]) => (
+            column_type
+                .strip_prefix("varbinary(")
+                .and_then(|length| length.strip_suffix(')'))
+                .and_then(|length| length.parse::<u32>().ok()),
+            collation.as_deref(),
+        ),
+        _ => (None, None),
+    };
     let key = |table: &mut Blueprint, name: &str, primary: bool| {
-        let column = match kind {
-            KeyType::Id if primary => table.big_increments(name),
-            KeyType::Id => table.big_integer(name).unsigned(),
-            KeyType::Uuid => table.uuid(name),
-            KeyType::Ulid => table.ulid(name),
+        let column = match (kind, binary_length) {
+            (KeyType::Id, _) if primary => table.big_increments(name),
+            (KeyType::Id, _) => table.big_integer(name).unsigned(),
+            (_, Some(length)) => table.binary(name).length(length),
+            (KeyType::Uuid, None) => table.uuid(name),
+            (KeyType::Ulid, None) => table.ulid(name),
         };
         if kind == KeyType::Id {
             return;
         }
-        if let Some(collation) = &collation {
+        if let Some(collation) = collation {
             let charset = collation.split('_').next().unwrap_or_default();
-            column.charset(charset).collation(collation.as_str());
+            column.charset(charset).collation(collation);
         }
         if primary {
             column.primary();
