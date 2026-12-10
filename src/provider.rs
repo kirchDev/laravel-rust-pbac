@@ -6,7 +6,7 @@ use laravel::foundation::ServiceProvider;
 
 use crate::cache::cache_per_request;
 use crate::config::PbacConfig;
-use crate::console::{AssignRole, RevokeRole};
+use crate::console::{AssignRole, PolicyCommand, RevokeRole};
 use crate::error::PbacError;
 use crate::pbac::Pbac;
 
@@ -30,7 +30,10 @@ impl ServiceProvider for PbacServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
-        app.commands().add::<AssignRole>().add::<RevokeRole>();
+        app.commands()
+            .add::<AssignRole>()
+            .add::<RevokeRole>()
+            .add::<PolicyCommand>();
         app.middleware().append(cache_per_request);
         app.singleton(async |app| {
             let config = app.config();

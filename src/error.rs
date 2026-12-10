@@ -52,6 +52,35 @@ pub enum PbacError {
     #[status(422)]
     InvalidPlace(&'static str),
 
+    /// A stored scope cannot be resolved to a context.
+    #[error("Policy entry [{id}] has an incomplete context.")]
+    #[status(500)]
+    InvalidPolicyContext { id: String },
+
+    #[error("Unregistered access policy [{name}].")]
+    #[status(422)]
+    UnregisteredPolicy { name: String },
+
+    #[error("Choose users, guests or all for the policy audience, found [{audience}].")]
+    #[status(422)]
+    InvalidPolicyAudience { audience: String },
+
+    #[error("Permission [{name}] does not exist.")]
+    #[status(404)]
+    PolicyPermissionNotFound { name: String },
+
+    #[error("Invalid policy entry ID [{id}].")]
+    #[status(422)]
+    InvalidPolicyId { id: String },
+
+    #[error("Unknown policy entry [{id}].")]
+    #[status(404)]
+    PolicyEntryNotFound { id: String },
+
+    #[error("Deletion requires confirmation or --force.")]
+    #[status(422)]
+    PolicyConfirmationRequired,
+
     /// A table or column name in [`PbacConfig`](crate::PbacConfig) can't be used. Found at boot.
     #[error("PbacConfig::{setting} is invalid: {reason}")]
     #[status(500)]

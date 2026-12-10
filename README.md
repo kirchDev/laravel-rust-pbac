@@ -31,7 +31,7 @@ cargo add laravel-rust-pbac
 
 The package brings no database driver of its own: it uses whichever one your application enables on `laravel-rust` (`database-sqlite`, `database-postgres` or `database-mysql`).
 
-Register the provider. It brings the config, the migrations, two console commands, the per-request cache and the `Pbac` service:
+Register the provider. It brings the config, migrations, console commands, per-request cache and the `Pbac` service:
 
 ```rust
 use laravel::prelude::*;
@@ -74,7 +74,7 @@ A grant can also target a single model: `role.give_permission_to("posts.delete",
 - **🎭 Roles & permissions** — grants for every model or for one target model, integer / UUID / ULID keys.
 - **🏢 Contexts** — a role is global or belongs to one model: an organisation, a team, a project. The active contexts are task-local, so they end with the future they wrap and never leak into another request.
 - **🚪 Policy integration** — `Pbac::access` returns a Laravel for Rust `Access`, ready for `#[policy]` methods.
-- **⚡ Per-request cache** — repeated checks can reuse unconditional decisions. Every write through the package clears the cache.
+- **⚡ Per-request cache** — reuse eligible role decisions, permission lookups and policy entries. Every write through the package clears it.
 - **🔍 Decision trace** — the steps behind every decision, redacted in production; optional structured logging.
 - **🧰 Configurable schema** — table names, column names and key types, read when the migrations run.
 - **🔁 Shared database with laravel-pbac** — same tables, same migration names: a PHP and a Rust application can authorize against one database.
@@ -131,7 +131,38 @@ impl PostPolicy {
 }
 ```
 
-`inspect` returns `None` for an ability no permission row names, so your own rules keep deciding until you create one. Set `PbacConfig::manage_existing_permissions_only` to `false` to deny those instead.
+`inspect` returns `None` for an ability no permission row names when no stored access policy denies it. Set `PbacConfig::manage_existing_permissions_only` to `false` to deny those abilities as well.
+
+## Access policies
+
+Register application rules by short name in `PbacConfig::policies`. Store an entry to select the audience, permissions and optional context for a rule:
+
+```rust
+use laravel::db::Value;
+use laravel_pbac::{AccessPolicy, Context, PbacConfig, PolicySettings};
+
+// In the application's config callback:
+let pbac_config = config.section_mut::<PbacConfig>();
+pbac_config.policies.insert("archive-freeze".to_owned(), AccessPolicy::new(|check| {
+    let archived = check.target.and_then(|record| record.attribute("archived"));
+    Ok((archived == Some(&Value::Boolean(Some(true)))).then_some(false))
+}));
+
+// Once the application is running and posts.update exists:
+let id = pbac.policies().save(PolicySettings {
+    name: "archive-freeze",
+    applies_to: "all",
+    all_permissions: false,
+    permissions: &["posts.update"],
+    context: Some(Context::of(&organisation)),
+}, None).await?;
+```
+
+A rule returns `Some(false)` to deny, `Some(true)` to allow or `None` to defer. One denial overrides any allowance or role grant. An error, an unwinding panic or a missing registration also denies a matching check. Rules receive the actor, ability, active contexts and target. `Target::of` captures model attributes for the rule. Use `inspect_guest`, `allows_guest` or `access_guest` for checks without an actor.
+
+A scoped denial can apply when the context is active, named by the target, or is the target itself. A scoped allowance needs an active context. If the target names its contexts, the list must include that context. Otherwise a target of the same type must be that context. An allowance also needs a permission row.
+
+Pass the existing ID to `save` to replace an entry and its permission links while preserving its enabled state. `cargo run -- pbac:policy` lists entries. Use `--enable=<id>`, `--disable=<id>` or `--delete=<id>` to manage them. Deleting prompts for confirmation and requires `--force` when running without interaction.
 
 ## 🏢 Contexts
 
@@ -279,7 +310,9 @@ decision.reason();               // "pbac.role_permission_allowed" | "pbac.no_ma
 decision.trace().formatted();    // "role_permission_grant(role_id=1, role=\"editor\", context_type=null, context_id=null, holder_type=\"user\", holder_id=1) → role_permission_query(allowed=true, targeted=false) → role_permission_allowed"
 ```
 
-The `role_permission_grant` step names the granting role with the lowest key, its context and the holder that supplied it. The holder is the actor for a direct grant. The context fields are `null` for global roles. Production redacts the trace context and keeps the step names. `PBAC_TRACE_REDACT=true|false` sets redaction explicitly.
+The `role_permission_grant` step names the granting role with the lowest key, its context and the holder that supplied it. The holder is the actor for a direct grant. The context fields are `null` for global roles.
+
+Policy decisions use `pbac.policy_allowed` or `pbac.policy_denied` and identify the entry in the `policy_allowed` or `policy_denied` step. A policy load failure appears as `policy_load_failed`. Production redacts the trace context and keeps the step names. `PBAC_TRACE_REDACT=true|false` sets redaction explicitly.
 
 <details>
 <summary>Structured logging of decisions</summary>
@@ -290,7 +323,7 @@ The `role_permission_grant` step names the granting role with the lowest key, it
 
 ## ⚡ The per-request cache
 
-The provider's middleware gives every HTTP request its own cache for decisions and permission lookups. A queued job or a command that checks many abilities can opt in too:
+The provider's middleware gives every HTTP request its own cache for role decisions, permission lookups and enabled policy entries, scoped to the database connection. A queued job or a command that checks many abilities can opt in too:
 
 ```rust
 laravel_pbac::cached(async {
@@ -298,9 +331,9 @@ laravel_pbac::cached(async {
 }).await;
 ```
 
-A decision is remembered for the actor, the ability, the target and the contexts that counted for the check. When a check matches an inherited assignment, the next check looks up the holder again, even if the previous check found it deleted. Eligible conditional grants also bypass the cache, so each check can use the current record. The cache is bypassed inside a database transaction because the transaction can roll back.
+Policy entries are cached, and matching policy code runs on every check. A role decision is remembered for the actor, the ability, the target and the contexts that counted for the check. When a check matches an inherited assignment, the next check looks up the holder again, even if the previous check found it deleted. Eligible conditional grants are evaluated again so each check can use the current record. The cache is bypassed inside a database transaction because the transaction can roll back.
 
-Every write through the package — roles, permissions, grants, assignments — forgets the cache. A write that bypasses the package calls `laravel_pbac::forget_cached()`. To drop the middleware, remove it in your application's `with_middleware`: `middleware.remove::<laravel_pbac::cache_per_request>()`.
+Every write to roles, permissions, grants, assignments or policy entries through the package clears the cache. A write that bypasses the package calls `laravel_pbac::forget_cached()`. To drop the middleware, remove it in your application's `with_middleware` using `middleware.remove::<laravel_pbac::cache_per_request>()`.
 
 ## 🔁 Sharing a database with laravel-pbac
 

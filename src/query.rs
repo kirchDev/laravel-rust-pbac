@@ -1,7 +1,7 @@
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
 use laravel::db::{self, AnyRow, Builder, Condition, FromRow, col, sqlx::AssertSqlSafe};
-use laravel::model::Model;
 
 use crate::conditions::ConditionInput;
 use crate::config::PbacConfig;
@@ -177,7 +177,7 @@ async fn live_assignments<T: FromRow + Send + 'static>(
 /// unconditional grant allows this check.
 pub(crate) async fn granting_role(
     actor: &Target,
-    model: &impl Model,
+    model: &(dyn Any + Send + Sync),
     permission: &Permission,
     target: Option<&Target>,
     contexts: &[Context],

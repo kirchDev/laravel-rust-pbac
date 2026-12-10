@@ -126,6 +126,10 @@ impl Decode for Key {
         if let Ok(text) = String::decode(row, index) {
             return Ok(Self::Text(text));
         }
+        // MySQL stores exact-match text keys in VARBINARY columns.
+        if let Ok(bytes) = Vec::<u8>::decode(row, index) {
+            return Ok(Self::Text(String::from_utf8(bytes)?));
+        }
         if let Ok(uuid) = Uuid::decode(row, index) {
             return Ok(uuid.into());
         }

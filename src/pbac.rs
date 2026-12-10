@@ -1,15 +1,18 @@
+use std::any::Any;
+
 use laravel::model::Model;
 use serde_json::json;
 
-use crate::cache;
 use crate::config::{LogOn, PbacConfig};
 use crate::context::{Context, active_contexts, effective};
 use crate::decision::{Decision, DecisionTrace};
 use crate::models::Permission;
+use crate::policy_store::PolicyStore;
 use crate::query;
 use crate::target::Target;
+use crate::{access_policy, cache};
 
-/// The authorizer: decides whether an actor's roles grant an ability.
+/// Decides whether access policies or roles grant an ability.
 ///
 /// Laravel for Rust has no global gate to hook into, so an application asks it from a policy:
 ///
@@ -46,51 +49,84 @@ impl Pbac {
         &self.config
     }
 
+    /// Manage the policy entries evaluated by this authorizer.
+    #[must_use]
+    pub const fn policies(&self) -> PolicyStore<'_> {
+        PolicyStore::new(&self.config)
+    }
+
     /// Decide whether `actor` may use `ability`, for every model or on `target`.
     ///
     /// Global roles always count. A role with a context counts while its context is active
     /// ([`with_contexts`](crate::with_contexts)) and, when `target` names its contexts
     /// ([`Target::in_contexts`]), is among those too.
     ///
-    /// Returns `None` when no permission is named `ability` and
+    /// Policies run before roles. Returns `None` when no policy denies, no permission is named `ability`, and
     /// [`manage_existing_permissions_only`](PbacConfig::manage_existing_permissions_only) is on:
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
-    /// Inside [`cached`](crate::cached), repeated checks can reuse decisions based only on
-    /// direct assignments and unconditional grants outside a database transaction.
+    /// Inside [`cached`](crate::cached), policy entries and eligible role decisions are reused
+    /// outside database transactions. Matching policy code runs on every check. Role decisions
+    /// that match inherited assignments or eligible conditional grants are evaluated again.
     ///
     /// # Errors
     ///
-    /// Fails when a query fails.
+    /// Fails when a permission lookup or role query in the fallback fails.
     pub async fn inspect<A: Model>(
         &self,
         actor: &A,
         ability: &str,
         target: Option<Target>,
     ) -> laravel::Result<Option<Decision>> {
-        let identity = Target::identity_of(actor);
-        let contexts = effective(target.as_ref().and_then(Target::contexts));
-        let key = cache_key(&identity, ability, &contexts, target.as_ref());
+        let identity = Target::of(actor);
+        self.inspect_actor(Some((&identity, actor)), ability, target.as_ref())
+            .await
+    }
+
+    /// Inspect a check with no signed-in actor. Entries for `guests` or `all` may decide it.
+    /// # Errors
+    /// Fails when the fallback permission lookup fails.
+    pub async fn inspect_guest(
+        &self,
+        ability: &str,
+        target: Option<Target>,
+    ) -> laravel::Result<Option<Decision>> {
+        self.inspect_actor(None, ability, target.as_ref()).await
+    }
+
+    async fn inspect_actor(
+        &self,
+        actor: Option<(&Target, &(dyn Any + Send + Sync))>,
+        ability: &str,
+        target: Option<&Target>,
+    ) -> laravel::Result<Option<Decision>> {
+        let identity = actor.map(|(identity, _)| identity);
+        if let Some(decision) =
+            access_policy::evaluate(&self.config, self.redact_traces, identity, ability, target)
+                .await
+        {
+            self.log(identity, ability, &decision);
+            return Ok(Some(decision));
+        }
+        let contexts = effective(target.and_then(Target::contexts));
+        let key = cache_key(identity, ability, &contexts, target);
         if let Some(decision) = cache::decision(&key).await {
             return Ok(decision);
         }
 
-        let (decision, cacheable) = self
-            .decide(actor, &identity, ability, target.as_ref(), &contexts)
-            .await?;
+        let (decision, cacheable) = self.decide(actor, ability, target, &contexts).await?;
         if cacheable {
             cache::remember_decision(key, decision.as_ref()).await;
         }
         if let Some(decision) = &decision {
-            self.log(&identity, ability, decision);
+            self.log(identity, ability, decision);
         }
         Ok(decision)
     }
 
     async fn decide(
         &self,
-        actor: &impl Model,
-        identity: &Target,
+        actor: Option<(&Target, &(dyn Any + Send + Sync))>,
         ability: &str,
         target: Option<&Target>,
         contexts: &[Context],
@@ -106,9 +142,13 @@ impl Pbac {
             ));
         };
 
-        let (grant, cacheable) =
-            query::granting_role(identity, actor, &permission, target, contexts, &self.config)
-                .await?;
+        let (grant, cacheable) = match actor {
+            Some((identity, model)) => {
+                query::granting_role(identity, model, &permission, target, contexts, &self.config)
+                    .await?
+            }
+            None => (None, true),
+        };
         if let Some(grant) = &grant {
             let role = &grant.item.role;
             let context = role.context.as_ref();
@@ -140,7 +180,7 @@ impl Pbac {
         Ok((Some(decision), cacheable))
     }
 
-    fn log(&self, actor: &Target, ability: &str, decision: &Decision) {
+    fn log(&self, actor: Option<&Target>, ability: &str, decision: &Decision) {
         if !self.config.log_decisions || (self.config.log_on == LogOn::Deny && decision.allowed()) {
             return;
         }
@@ -154,7 +194,7 @@ impl Pbac {
             allowed = decision.allowed(),
             reason = decision.reason(),
             ability,
-            actor = %actor,
+            actor = %actor.map_or_else(|| "guest".to_owned(), ToString::to_string),
             contexts,
             trace = %decision.trace().formatted(),
             "pbac.decision"
@@ -195,12 +235,40 @@ impl Pbac {
             .await?
             .map(|decision| decision.access()))
     }
+
+    /// Whether a guest may use `ability`. An unmanaged ability is denied.
+    /// # Errors
+    /// Fails when the fallback permission lookup fails.
+    pub async fn allows_guest(
+        &self,
+        ability: &str,
+        target: Option<Target>,
+    ) -> laravel::Result<bool> {
+        Ok(self
+            .inspect_guest(ability, target)
+            .await?
+            .is_some_and(|decision| decision.allowed()))
+    }
+
+    /// The guest decision as a Laravel for Rust [`Access`](laravel::auth::Access).
+    /// # Errors
+    /// Fails when the fallback permission lookup fails.
+    pub async fn access_guest(
+        &self,
+        ability: &str,
+        target: Option<Target>,
+    ) -> laravel::Result<Option<laravel::auth::Access>> {
+        Ok(self
+            .inspect_guest(ability, target)
+            .await?
+            .map(|decision| decision.access()))
+    }
 }
 
 /// Everything a decision depends on. The contexts that count for the check are part of it, so a
 /// decision made with one set is never reused with another.
 fn cache_key(
-    actor: &Target,
+    actor: Option<&Target>,
     ability: &str,
     contexts: &[Context],
     target: Option<&Target>,
@@ -210,8 +278,7 @@ fn cache_key(
         .map(|context| [context.morph(), context.id()])
         .collect();
     json!([
-        actor.morph(),
-        actor.id(),
+        actor.map(|actor| [actor.morph(), actor.id()]),
         ability,
         contexts,
         target.map(|target| [target.morph(), target.id()]),

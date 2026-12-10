@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
 use laravel::config::Section;
 
+use crate::access_policy::AccessPolicy;
 use crate::conditions::PermissionConditions;
 use crate::holders::HolderModels;
 
@@ -26,6 +28,8 @@ pub struct PbacConfig {
     pub conditions: PermissionConditions,
     /// Models that can pass roles on to their members.
     pub holder_models: HolderModels,
+    /// Application policies, keyed by the short names stored in policy entries.
+    pub policies: HashMap<String, AccessPolicy>,
     /// Whether an ability without a permission row is left undecided (`None`) for the
     /// application's own policies to decide, rather than denied.
     #[env("PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY", default = true)]
@@ -170,6 +174,18 @@ impl fmt::Display for LogOn {
 }
 
 impl PbacConfig {
+    pub(crate) fn policy_pivot_key(&self) -> &'static str {
+        if self
+            .columns
+            .permission_pivot_key
+            .eq_ignore_ascii_case("policy_id")
+        {
+            "policy_entry_id"
+        } else {
+            "policy_id"
+        }
+    }
+
     /// How many of [`identifiers`](Self::identifiers) are table names; they come first.
     pub(crate) const TABLES: usize = 7;
 

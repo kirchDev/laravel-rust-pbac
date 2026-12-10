@@ -5,6 +5,7 @@ use crate::error::PbacError;
 use crate::has_roles::{self, RoleAssignment};
 use crate::key::Key;
 use crate::models::{RoleRef, settings};
+use crate::pbac::Pbac;
 use crate::target::Target;
 
 /// The arguments `pbac:role:assign` and `pbac:role:revoke` share.
@@ -46,6 +47,79 @@ pub struct AssignRole {
 pub struct RevokeRole {
     #[command(flatten)]
     arguments: RoleArguments,
+}
+
+/// List, enable, disable or delete stored access policies.
+#[derive(clap::Parser)]
+#[command(name = "pbac:policy")]
+pub struct PolicyCommand {
+    /// Enable the entry with this ID.
+    #[arg(long, conflicts_with_all = ["disable", "delete"])]
+    enable: Option<String>,
+    /// Disable the entry with this ID.
+    #[arg(long, conflicts_with = "delete")]
+    disable: Option<String>,
+    /// Delete the entry with this ID.
+    #[arg(long)]
+    delete: Option<String>,
+    /// Delete without asking for confirmation.
+    #[arg(long)]
+    force: bool,
+}
+
+#[command]
+impl PolicyCommand {
+    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        let pbac = laravel::resolve::<Pbac>().await?;
+        let store = pbac.policies();
+        let (input, enabled) = match (self.enable, self.disable, self.delete) {
+            (Some(id), _, _) => (id, Some(true)),
+            (_, Some(id), _) => (id, Some(false)),
+            (_, _, Some(id)) => (id, None),
+            (None, None, None) => {
+                console.table(
+                    ["ID", "Name", "Audience", "Context", "Enabled"],
+                    store.entries().await?.into_iter().map(|entry| {
+                        [
+                            entry.id.to_string(),
+                            entry.name,
+                            entry.applies_to,
+                            entry
+                                .context
+                                .map_or_else(|| "Global".to_owned(), |context| context.to_string()),
+                            if entry.enabled { "Yes" } else { "No" }.to_owned(),
+                        ]
+                    }),
+                );
+                return Ok(());
+            }
+        };
+        let id = match store.parse_id(&input) {
+            Ok(id) => id,
+            Err(error) => return fail(console, error),
+        };
+        let (result, message) = if let Some(enabled) = enabled {
+            (
+                store.set_enabled(&id, enabled).await,
+                if enabled { "Enabled" } else { "Disabled" },
+            )
+        } else {
+            if !self.force
+                && !console
+                    .confirm(format!("Delete policy entry [{id}]?"))
+                    .default(false)
+                    .await?
+            {
+                return fail(console, PbacError::PolicyConfirmationRequired);
+            }
+            (store.delete(&id).await, "Deleted")
+        };
+        if let Err(error) = result {
+            return fail(console, error);
+        }
+        console.info(format!("{message} policy entry [{id}]."));
+        Ok(())
+    }
 }
 
 #[command]

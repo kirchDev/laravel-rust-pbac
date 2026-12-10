@@ -5,6 +5,7 @@ use laravel::db::Value;
 use laravel::model::Model;
 
 use crate::error::PbacError;
+use crate::target::{Attributes, attribute, attributes};
 
 /// The model a role belongs to: an organisation, a team, a project.
 ///
@@ -65,19 +66,26 @@ impl<M: Model> From<&M> for Context {
 #[derive(Clone, Debug)]
 pub struct ActiveContext {
     context: Context,
-    columns: Vec<Value<'static>>,
+    columns: Attributes,
 }
 
 impl ActiveContext {
     pub fn of<M: Model>(model: &M) -> Self {
         Self {
             context: Context::of(model),
-            columns: M::META
-                .columns
-                .iter()
-                .map(|column| (column.value)(model).into_owned())
-                .collect(),
+            columns: attributes(model),
         }
+    }
+
+    #[must_use]
+    pub const fn context(&self) -> &Context {
+        &self.context
+    }
+
+    /// A column value of the model passed to [`with_contexts`].
+    #[must_use]
+    pub fn attribute(&self, name: &str) -> Option<&Value<'static>> {
+        attribute(&self.columns, name)
     }
 }
 
@@ -88,7 +96,7 @@ impl<M: Model> From<&M> for ActiveContext {
 }
 
 tokio::task_local! {
-    static CONTEXTS: Vec<Context>;
+    static CONTEXTS: Vec<ActiveContext>;
 }
 
 /// The contexts whose roles apply to the current task, sorted, each once.
@@ -97,6 +105,12 @@ tokio::task_local! {
 /// carry over into another request. Outside, it is empty and only global roles apply.
 #[must_use]
 pub fn active_contexts() -> Vec<Context> {
+    CONTEXTS
+        .try_with(|active| active.iter().map(|entry| entry.context.clone()).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn active_context_values() -> Vec<ActiveContext> {
     CONTEXTS.try_with(Clone::clone).unwrap_or_default()
 }
 
@@ -130,8 +144,7 @@ where
             None => active.push(entry),
         }
     }
-    let mut active: Vec<Context> = active.into_iter().map(|entry| entry.context).collect();
-    active.sort();
+    active.sort_by(|left, right| left.context.cmp(&right.context));
     CONTEXTS.scope(active, future).await
 }
 

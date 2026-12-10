@@ -2,14 +2,14 @@ use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
-use laravel::db::{Expr, IntoExpr};
+use laravel::db::{Expr, IntoExpr, Value};
 use laravel::model::Model;
 
 use crate::config::KeyType;
 use crate::context::Context;
 use crate::key::Key;
 
-/// A model's identity and, when supplied, a snapshot of the model for conditions.
+/// A model's identity and, when supplied, its data for policies and conditions.
 ///
 /// The morph type is Laravel for Rust's `Meta::morph`: the struct name in snake case unless
 /// `#[model(morph = "..")]` sets one.
@@ -20,13 +20,15 @@ pub struct Target {
     display: String,
     contexts: Option<Vec<Context>>,
     model: Option<Arc<dyn Any + Send + Sync>>,
+    attributes: Attributes,
 }
 
 impl Target {
-    /// Identify `model` and give conditions its current attributes.
+    /// Identify `model` and capture its data for policies and conditions.
     pub fn of<M: Model>(model: &M) -> Self {
         let mut target = Self::identity_of(model);
         target.model = Some(Arc::new(model.clone()));
+        target.attributes = attributes(model);
         target
     }
 
@@ -43,6 +45,7 @@ impl Target {
             display,
             contexts: None,
             model: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -53,6 +56,7 @@ impl Target {
             display: key.to_string(),
             contexts: None,
             model: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -83,8 +87,14 @@ impl Target {
     }
 
     /// The key as a string.
-    pub(crate) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         &self.display
+    }
+
+    /// A column value captured by [`Target::of`]. Identity-only targets have no attributes.
+    #[must_use]
+    pub fn attribute(&self, name: &str) -> Option<&Value<'static>> {
+        attribute(&self.attributes, name)
     }
 
     pub(crate) fn model(&self) -> Option<&(dyn Any + Send + Sync)> {
@@ -101,6 +111,23 @@ impl fmt::Debug for Target {
             .field("contexts", &self.contexts)
             .finish()
     }
+}
+
+pub(crate) type Attributes = Vec<(&'static str, Value<'static>)>;
+
+pub(crate) fn attributes<M: Model>(model: &M) -> Attributes {
+    M::META
+        .columns
+        .iter()
+        .map(|column| (column.name, (column.value)(model).into_owned()))
+        .collect()
+}
+
+pub(crate) fn attribute<'a>(attributes: &'a Attributes, name: &str) -> Option<&'a Value<'static>> {
+    attributes
+        .iter()
+        .find(|(column, _)| *column == name)
+        .map(|(_, value)| value)
 }
 
 impl fmt::Display for Target {

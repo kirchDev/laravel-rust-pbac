@@ -106,7 +106,7 @@ pub fn with_inherited_permission_conditions() -> Application {
     .create()
 }
 
-fn register_permission_conditions(config: &mut PbacConfig) {
+pub fn register_permission_conditions(config: &mut PbacConfig) {
     config
         .conditions
         .register("owns-post", |input| {
