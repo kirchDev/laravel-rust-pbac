@@ -44,6 +44,68 @@ fn with_policy() -> Application {
     common::configure_with(register_policies).create()
 }
 
+fn with_policy_and_conditions() -> Application {
+    common::configure_with(|config| {
+        common::register_permission_conditions(config);
+        config
+            .policies
+            .insert("sealed".to_owned(), AccessPolicy::new(|_| Ok(Some(false))));
+    })
+    .create()
+}
+
+#[laravel::test(app = with_policy_and_conditions)]
+async fn policy_denials_take_precedence_over_conditional_role_grants(
+    app: Application,
+) -> laravel::Result<()> {
+    let (author, other, mut post, _) = common::fixtures().await?;
+    let (organisation, _, team) = common::contexts().await?;
+    let pbac = app.resolve::<Pbac>().await;
+    let ability = "posts.update";
+    let role = Role::find_or_create("author", Place::Global).await?;
+    role.give_permission_to_with_condition(ability, None, "owns-post")
+        .await?;
+    author.assign_role(&role, Place::Global).await?;
+    pbac.policies()
+        .save(
+            PolicySettings {
+                name: "sealed",
+                applies_to: "users",
+                all_permissions: true,
+                permissions: &[],
+                context: Some(Context::of(&organisation)),
+            },
+            None,
+        )
+        .await?;
+
+    cached(with_contexts([&team], async {
+        let target = Target::of(&post);
+        let grant = pbac
+            .inspect(&author, ability, Some(target.clone()))
+            .await?
+            .expect("managed permission");
+        assert_eq!(grant.reason(), "pbac.role_permission_allowed");
+        assert_eq!(grant.trace().visible()[0].context["condition"], "owns-post");
+
+        let denied_target = target.in_contexts([Context::of(&team), Context::of(&organisation)]);
+        let denial = pbac
+            .inspect(&author, ability, Some(denied_target))
+            .await?
+            .expect("managed permission");
+        assert_eq!(denial.reason(), "pbac.policy_denied");
+
+        post.user_id = other.id;
+        let decision = pbac
+            .inspect(&author, ability, Some(Target::of(&post)))
+            .await?
+            .expect("managed permission");
+        assert_eq!(decision.reason(), "pbac.no_matching_role_permission");
+        Ok(())
+    }))
+    .await
+}
+
 fn with_policy_and_holders() -> Application {
     common::configure_with(|config| {
         config.holder_models.register::<common::Organisation>(None);

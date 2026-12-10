@@ -6,6 +6,7 @@
 
 mod access_policy;
 mod cache;
+mod conditions;
 mod config;
 mod console;
 mod context;
@@ -24,6 +25,7 @@ mod target;
 
 pub use access_policy::{AccessPolicy, PolicyCheck};
 pub use cache::{cache_per_request, cached, forget_cached};
+pub use conditions::{ConditionFuture, ConditionInput, PermissionConditions};
 pub use config::{Columns, KeyType, Keys, LogOn, PbacConfig, Tables, Upgrade};
 pub use console::{AssignRole, PolicyCommand, RevokeRole};
 pub use context::{

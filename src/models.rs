@@ -334,41 +334,111 @@ impl Role {
     ///
     /// # Errors
     ///
-    /// Fails when a query fails.
+    /// Fails when the existing grant has a condition or a query fails.
     pub async fn give_permission_to(
         &self,
         permission: &str,
         target: Option<&Target>,
     ) -> laravel::Result<()> {
-        let permission = Permission::find_or_create(permission).await?;
-        let config = settings();
-        let columns = &config.columns;
-        let grant = Values::new()
-            .set(&columns.role_pivot_key, self.id.bind(config.keys.primary))
-            .set(
-                &columns.permission_pivot_key,
-                permission.id.bind(config.keys.primary),
-            )
-            .set(
-                "target_type",
-                target.map(|target| target.morph().to_owned()),
-            )
-            .set(
-                &columns.target_morph_key,
-                target.map_or_else(
-                    || Key::bind_option(None, config.keys.target_morph).into_expr(),
-                    Target::key,
-                ),
-            );
-        db::table(config.tables.role_has_permissions.as_str())
-            .update_or_insert(grant, Values::new())
-            .await?;
-        cache::forget_cached();
-        Ok(())
+        self.give_permission(permission, target, None).await
     }
 
-    /// Revoke a grant that [`give_permission_to`](Self::give_permission_to) made with the same
-    /// arguments.
+    /// Grant `permission` under a condition registered in [`PbacConfig::conditions`].
+    /// Revoke an existing grant before changing its condition.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the condition is unknown, the existing grant has a different condition,
+    /// or a query fails.
+    pub async fn give_permission_to_with_condition(
+        &self,
+        permission: &str,
+        target: Option<&Target>,
+        condition: &str,
+    ) -> laravel::Result<()> {
+        self.give_permission(permission, target, Some(condition))
+            .await
+    }
+
+    async fn give_permission(
+        &self,
+        permission: &str,
+        target: Option<&Target>,
+        condition: Option<&str>,
+    ) -> laravel::Result<()> {
+        let config = settings();
+        if let Some(name) = condition
+            && config.conditions.get(name).is_none()
+        {
+            return Err(PbacError::UnknownCondition {
+                condition: name.to_owned(),
+            }
+            .into());
+        }
+
+        let changed = db::transaction(async |_| {
+            // A unique index with nullable target columns cannot serialize broad grants.
+            if Self::query(&config)
+                .filter(col("id").eq(self.id.bind(config.keys.primary)))
+                .lock_for_update()
+                .first::<Self>()
+                .await?
+                .is_none()
+            {
+                return Err(PbacError::RoleNotFound {
+                    role: self.id.to_string(),
+                    place: describe(self.context.as_ref()),
+                }
+                .into());
+            }
+
+            let permission = Permission::find_or_create(permission).await?;
+            let grants = db::table(config.tables.role_has_permissions.as_str());
+            let existing = grants
+                .clone()
+                .filter(self.grant(&permission, target, &config))
+                .lock_for_update()
+                .pluck::<Option<String>>("condition")
+                .await?;
+            if existing.iter().any(|name| name.as_deref() != condition) {
+                return Err(PbacError::GrantConditionConflict {
+                    permission: permission.name,
+                }
+                .into());
+            }
+            if existing.is_empty() {
+                let columns = &config.columns;
+                grants
+                    .insert(
+                        Values::new()
+                            .set(&columns.role_pivot_key, self.id.bind(config.keys.primary))
+                            .set(
+                                &columns.permission_pivot_key,
+                                permission.id.bind(config.keys.primary),
+                            )
+                            .set(
+                                "target_type",
+                                target.map(|target| target.morph().to_owned()),
+                            )
+                            .set(
+                                &columns.target_morph_key,
+                                target.map_or_else(
+                                    || Key::bind_option(None, config.keys.target_morph).into_expr(),
+                                    Target::key,
+                                ),
+                            )
+                            .set("condition", condition.map(str::to_owned)),
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+        .await;
+        cache::forget_cached();
+        changed
+    }
+
+    /// Revoke the grant for `permission` and `target`, including one with a condition.
     ///
     /// # Errors
     ///

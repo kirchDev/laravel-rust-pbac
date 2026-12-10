@@ -26,6 +26,17 @@ pub enum PbacError {
     #[status(404)]
     RoleNotFound { role: String, place: String },
 
+    /// The application has no callback registered under this condition name.
+    #[error("Permission condition [{condition}] is not registered.")]
+    #[status(422)]
+    UnknownCondition { condition: String },
+
+    /// A role, permission and target identify an existing grant with a different condition.
+    #[error(
+        "Revoke the existing grant for permission [{permission}] before changing its condition."
+    )]
+    #[status(409)]
+    GrantConditionConflict { permission: String },
     /// A global role cannot be inherited, so it cannot have a membership limit.
     #[error("A global role cannot have an inheritance limit.")]
     #[status(422)]

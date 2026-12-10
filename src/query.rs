@@ -1,11 +1,12 @@
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
 use laravel::db::{self, AnyRow, Builder, Condition, FromRow, col, sqlx::AssertSqlSafe};
 
+use crate::conditions::ConditionInput;
 use crate::config::PbacConfig;
-use crate::context::Context;
+use crate::context::{Context, active_contexts};
 use crate::holders::Holder;
-use crate::key::Key;
 use crate::migration::{mysql, quote};
 use crate::models::{Permission, Role, in_context, role_columns};
 use crate::target::Target;
@@ -119,6 +120,20 @@ impl<T: FromRow> FromRow for Assignment<T> {
     }
 }
 
+pub(crate) struct Grant {
+    pub role: Role,
+    pub condition: Option<String>,
+}
+
+impl FromRow for Grant {
+    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+        Ok(Self {
+            role: Role::from_row(row)?,
+            condition: row.try_get("condition")?,
+        })
+    }
+}
+
 /// Keep direct assignments and those still backed by a live holder. Even a dead holder makes
 /// the outcome uncacheable, since that model can be restored without any PBAC write.
 async fn live_assignments<T: FromRow + Send + 'static>(
@@ -158,14 +173,16 @@ async fn live_assignments<T: FromRow + Send + 'static>(
     Ok((live, checked.is_empty()))
 }
 
-/// The lowest-key granting role and whether this check depended only on direct assignments.
+/// A conditional candidate can affect later checks with the same cache key, even if an
+/// unconditional grant allows this check.
 pub(crate) async fn granting_role(
     actor: &Target,
-    permission: &Key,
+    model: &(dyn Any + Send + Sync),
+    permission: &Permission,
     target: Option<&Target>,
     contexts: &[Context],
     config: &PbacConfig,
-) -> laravel::Result<(Option<Assignment<Role>>, bool)> {
+) -> laravel::Result<(Option<Assignment<Grant>>, bool)> {
     let matching = match target {
         None => untargeted(config),
         Some(target) => {
@@ -185,13 +202,39 @@ pub(crate) async fn granting_role(
                 "role_permissions.{}",
                 config.columns.permission_pivot_key
             ))
-            .eq(permission.bind(config.keys.primary)),
+            .eq(permission.id.bind(config.keys.primary)),
         )
         .filter(matching)
         .select(role_columns("roles"))
+        .add_select(["role_permissions.condition"])
         .order_by("roles.id");
-    let (roles, cacheable) = live_assignments(query, actor, config).await?;
-    Ok((roles.into_iter().next(), cacheable))
+    let (grants, direct_only) = live_assignments::<Grant>(query, actor, config).await?;
+    let has_condition = grants.iter().any(|grant| grant.item.condition.is_some());
+    let cacheable = direct_only && !has_condition;
+    let record = target.and_then(Target::model);
+    let active = if has_condition && record.is_some() {
+        active_contexts()
+    } else {
+        Vec::new()
+    };
+    for grant in grants {
+        if let Some(name) = grant.item.condition.as_deref() {
+            let (Some(record), Some(condition)) = (record, config.conditions.get(name)) else {
+                continue;
+            };
+            let input = ConditionInput {
+                actor: model,
+                permission,
+                contexts: &active,
+                record,
+            };
+            if !matches!(condition(input).await, Ok(true)) {
+                continue;
+            }
+        }
+        return Ok((Some(grant), cacheable));
+    }
+    Ok((None, cacheable))
 }
 
 pub(crate) async fn has_role(
@@ -222,6 +265,7 @@ pub(crate) async fn untargeted_permission_names(
             .eq(col("permissions.id")),
         )
         .filter(untargeted(config))
+        .filter(col("role_permissions.condition").is_null())
         .filter(col("permissions.name").ne(""))
         .select(["permissions.id", "permissions.name"])
         .distinct()

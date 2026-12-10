@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use laravel::model::Model;
 use serde_json::json;
 
@@ -64,8 +66,8 @@ impl Pbac {
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
     /// Inside [`cached`](crate::cached), policy entries and eligible role decisions are reused
-    /// outside database transactions. Matching policy code runs on every check, and role
-    /// decisions that match inherited assignments are evaluated again.
+    /// outside database transactions. Matching policy code runs on every check. Role decisions
+    /// that match inherited assignments or eligible conditional grants are evaluated again.
     ///
     /// # Errors
     ///
@@ -76,7 +78,8 @@ impl Pbac {
         ability: &str,
         target: Option<Target>,
     ) -> laravel::Result<Option<Decision>> {
-        self.inspect_actor(Some(Target::of(actor)), ability, target.as_ref())
+        let identity = Target::of(actor);
+        self.inspect_actor(Some((&identity, actor)), ability, target.as_ref())
             .await
     }
 
@@ -93,19 +96,20 @@ impl Pbac {
 
     async fn inspect_actor(
         &self,
-        actor: Option<Target>,
+        actor: Option<(&Target, &(dyn Any + Send + Sync))>,
         ability: &str,
         target: Option<&Target>,
     ) -> laravel::Result<Option<Decision>> {
-        let actor = actor.as_ref();
+        let identity = actor.map(|(identity, _)| identity);
         if let Some(decision) =
-            access_policy::evaluate(&self.config, self.redact_traces, actor, ability, target).await
+            access_policy::evaluate(&self.config, self.redact_traces, identity, ability, target)
+                .await
         {
-            self.log(actor, ability, &decision);
+            self.log(identity, ability, &decision);
             return Ok(Some(decision));
         }
         let contexts = effective(target.and_then(Target::contexts));
-        let key = cache_key(actor, ability, &contexts, target);
+        let key = cache_key(identity, ability, &contexts, target);
         if let Some(decision) = cache::decision(&key).await {
             return Ok(decision);
         }
@@ -115,14 +119,14 @@ impl Pbac {
             cache::remember_decision(key, decision.as_ref()).await;
         }
         if let Some(decision) = &decision {
-            self.log(actor, ability, decision);
+            self.log(identity, ability, decision);
         }
         Ok(decision)
     }
 
     async fn decide(
         &self,
-        actor: Option<&Target>,
+        actor: Option<(&Target, &(dyn Any + Send + Sync))>,
         ability: &str,
         target: Option<&Target>,
         contexts: &[Context],
@@ -139,25 +143,27 @@ impl Pbac {
         };
 
         let (grant, cacheable) = match actor {
-            Some(actor) => {
-                query::granting_role(actor, &permission.id, target, contexts, &self.config).await?
+            Some((identity, model)) => {
+                query::granting_role(identity, model, &permission, target, contexts, &self.config)
+                    .await?
             }
             None => (None, true),
         };
         if let Some(grant) = &grant {
-            let role = &grant.item;
+            let role = &grant.item.role;
             let context = role.context.as_ref();
-            trace.add(
-                "role_permission_grant",
-                json!({
-                    "role_id": role.id,
-                    "role": role.name,
-                    "context_type": context.map(Context::morph),
-                    "context_id": context.map(Context::id),
-                    "holder_type": grant.holder.morph,
-                    "holder_id": grant.holder.key,
-                }),
-            );
+            let mut detail = json!({
+                "role_id": role.id,
+                "role": role.name,
+                "context_type": context.map(Context::morph),
+                "context_id": context.map(Context::id),
+                "holder_type": grant.holder.morph,
+                "holder_id": grant.holder.key,
+            });
+            if let Some(condition) = &grant.item.condition {
+                detail["condition"] = json!(condition);
+            }
+            trace.add("role_permission_grant", detail);
         }
         trace.add(
             "role_permission_query",
