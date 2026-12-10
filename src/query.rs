@@ -1,9 +1,10 @@
-use laravel::db::{self, Builder, col};
+use laravel::db::{self, AnyRow, Builder, FromRow, col};
+use laravel::model::Model;
 
+use crate::conditions::ConditionInput;
 use crate::config::PbacConfig;
-use crate::context::Context;
-use crate::key::Key;
-use crate::models::{Role, in_context, role_columns};
+use crate::context::{Context, active_contexts};
+use crate::models::{Permission, Role, in_context, role_columns};
 use crate::target::Target;
 
 /// `table AS alias`, for a configured table name.
@@ -56,15 +57,30 @@ fn untargeted(config: &PbacConfig) -> db::Condition {
         .is_null()
 }
 
-/// The first role, by ascending key, through which `actor` is granted `permission` in `contexts`,
-/// for every model or for `target`.
+pub(crate) struct Grant {
+    pub role: Role,
+    pub condition: Option<String>,
+}
+
+impl FromRow for Grant {
+    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+        Ok(Self {
+            role: Role::from_row(row)?,
+            condition: row.try_get("condition")?,
+        })
+    }
+}
+
+/// The first grant that allows access, in ascending role order, and whether the decision can
+/// be cached. A conditional candidate can affect later checks with the same cache key.
 pub(crate) async fn granting_role(
     actor: &Target,
-    permission: &Key,
+    model: &impl Model,
+    permission: &Permission,
     target: Option<&Target>,
     contexts: &[Context],
     config: &PbacConfig,
-) -> laravel::Result<Option<Role>> {
+) -> laravel::Result<(Option<Grant>, bool)> {
     let matching = match target {
         None => untargeted(config),
         Some(target) => {
@@ -78,19 +94,45 @@ pub(crate) async fn granting_role(
         }
     };
 
-    actor_grants(actor, contexts, config)
+    let grants = actor_grants(actor, contexts, config)
         .filter(
             col(format!(
                 "role_permissions.{}",
                 config.columns.permission_pivot_key
             ))
-            .eq(permission.bind(config.keys.primary)),
+            .eq(permission.id.bind(config.keys.primary)),
         )
         .filter(matching)
         .select(role_columns("roles"))
+        .add_select(["role_permissions.condition"])
         .order_by("roles.id")
-        .first()
-        .await
+        .get::<Grant>()
+        .await?;
+    let cacheable = grants.iter().all(|grant| grant.condition.is_none());
+    let record = target.and_then(Target::model);
+    let active = if !cacheable && record.is_some() {
+        active_contexts()
+    } else {
+        Vec::new()
+    };
+    for grant in grants {
+        if let Some(name) = grant.condition.as_deref() {
+            let (Some(record), Some(condition)) = (record, config.conditions.get(name)) else {
+                continue;
+            };
+            let input = ConditionInput {
+                actor: model,
+                permission,
+                contexts: &active,
+                record,
+            };
+            if !matches!(condition(input).await, Ok(true)) {
+                continue;
+            }
+        }
+        return Ok((Some(grant), cacheable));
+    }
+    Ok((None, cacheable))
 }
 
 /// The names of the permissions `actor`'s roles grant for every model in `contexts`, sorted.
@@ -109,6 +151,7 @@ pub(crate) async fn untargeted_permission_names(
             .eq(col("permissions.id")),
         )
         .filter(untargeted(config))
+        .filter(col("role_permissions.condition").is_null())
         .filter(col("permissions.name").ne(""))
         .select(["permissions.name"])
         .distinct()

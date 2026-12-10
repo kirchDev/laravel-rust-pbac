@@ -3,6 +3,8 @@ use std::str::FromStr;
 
 use laravel::config::Section;
 
+use crate::conditions::PermissionConditions;
+
 /// The package's config section. The environment variables set the switches; an application
 /// changes the rest in its config callback:
 ///
@@ -20,6 +22,7 @@ pub struct PbacConfig {
     pub columns: Columns,
     pub keys: Keys,
     pub upgrade: Upgrade,
+    pub conditions: PermissionConditions,
     /// Whether an ability without a permission row is left undecided (`None`) for the
     /// application's own policies to decide, rather than denied.
     #[env("PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY", default = true)]

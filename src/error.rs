@@ -26,6 +26,18 @@ pub enum PbacError {
     #[status(404)]
     RoleNotFound { role: String, place: String },
 
+    /// The application has no callback registered under this condition name.
+    #[error("Permission condition [{condition}] is not registered.")]
+    #[status(422)]
+    UnknownCondition { condition: String },
+
+    /// A role, permission and target identify an existing grant with a different condition.
+    #[error(
+        "Revoke the existing grant for permission [{permission}] before changing its condition."
+    )]
+    #[status(409)]
+    GrantConditionConflict { permission: String },
+
     /// A console command was not told one place: `--global`, or a context type and id.
     #[error("{0}")]
     #[status(422)]

@@ -56,8 +56,8 @@ impl Pbac {
     /// [`manage_existing_permissions_only`](PbacConfig::manage_existing_permissions_only) is on:
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
-    /// Inside [`cached`](crate::cached) — every request, through the provider's middleware — a
-    /// repeated check is answered from memory, except inside a database transaction.
+    /// Inside [`cached`](crate::cached), repeated checks use the request cache when every
+    /// eligible grant is unconditional and the check runs outside a database transaction.
     ///
     /// # Errors
     ///
@@ -68,64 +68,72 @@ impl Pbac {
         ability: &str,
         target: Option<Target>,
     ) -> laravel::Result<Option<Decision>> {
-        let actor = Target::of(actor);
+        let identity = Target::identity_of(actor);
         let contexts = effective(target.as_ref().and_then(Target::contexts));
-        let key = cache_key(&actor, ability, &contexts, target.as_ref());
+        let key = cache_key(&identity, ability, &contexts, target.as_ref());
         if let Some(decision) = cache::decision(&key).await {
             return Ok(decision);
         }
 
-        let decision = self
-            .decide(&actor, ability, target.as_ref(), &contexts)
+        let (decision, cacheable) = self
+            .decide(actor, &identity, ability, target.as_ref(), &contexts)
             .await?;
-        cache::remember_decision(key, decision.as_ref()).await;
+        if cacheable {
+            cache::remember_decision(key, decision.as_ref()).await;
+        }
         if let Some(decision) = &decision {
-            self.log(&actor, ability, decision);
+            self.log(&identity, ability, decision);
         }
         Ok(decision)
     }
 
     async fn decide(
         &self,
-        actor: &Target,
+        actor: &impl Model,
+        identity: &Target,
         ability: &str,
         target: Option<&Target>,
         contexts: &[Context],
-    ) -> laravel::Result<Option<Decision>> {
+    ) -> laravel::Result<(Option<Decision>, bool)> {
         let mut trace = DecisionTrace::new(self.redact_traces);
 
         let Some(permission) = Permission::find_by_name(ability).await? else {
             trace.add("permission_not_managed", json!({ "ability": ability }));
-            return Ok((!self.config.manage_existing_permissions_only)
-                .then(|| Decision::deny("pbac.permission_not_found", trace)));
+            let decision = (!self.config.manage_existing_permissions_only)
+                .then(|| Decision::deny("pbac.permission_not_found", trace));
+            return Ok((decision, true));
         };
 
-        let grant =
-            query::granting_role(actor, &permission.id, target, contexts, &self.config).await?;
-        if let Some(role) = &grant {
+        let (grant, cacheable) =
+            query::granting_role(identity, actor, &permission, target, contexts, &self.config)
+                .await?;
+        if let Some(grant) = &grant {
+            let role = &grant.role;
             let context = role.context.as_ref();
-            trace.add(
-                "role_permission_grant",
-                json!({
-                    "role_id": role.id,
-                    "role": role.name,
-                    "context_type": context.map(Context::morph),
-                    "context_id": context.map(Context::id),
-                }),
-            );
+            let mut detail = json!({
+                "role_id": role.id,
+                "role": role.name,
+                "context_type": context.map(Context::morph),
+                "context_id": context.map(Context::id),
+            });
+            if let Some(condition) = &grant.condition {
+                detail["condition"] = json!(condition);
+            }
+            trace.add("role_permission_grant", detail);
         }
+        let allowed = grant.is_some();
         trace.add(
             "role_permission_query",
-            json!({ "allowed": grant.is_some(), "targeted": target.is_some() }),
+            json!({ "allowed": allowed, "targeted": target.is_some() }),
         );
-
-        Ok(Some(if grant.is_some() {
+        let decision = if allowed {
             trace.add("role_permission_allowed", json!({}));
             Decision::allow("pbac.role_permission_allowed", trace)
         } else {
             trace.add("no_matching_role_permission", json!({}));
             Decision::deny("pbac.no_matching_role_permission", trace)
-        }))
+        };
+        Ok((Some(decision), cacheable))
     }
 
     fn log(&self, actor: &Target, ability: &str, decision: &Decision) {

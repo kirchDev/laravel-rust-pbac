@@ -94,6 +94,41 @@ pub fn create() -> Application {
     configure().create()
 }
 
+pub fn with_permission_conditions() -> Application {
+    configure_with(|config| {
+        config
+            .conditions
+            .register("owns-post", |input| {
+                Box::pin(async move {
+                    let Some(user) = input.actor.downcast_ref::<User>() else {
+                        return Ok(false);
+                    };
+                    let Some(post) = input.record.downcast_ref::<Post>() else {
+                        return Ok(false);
+                    };
+                    Ok(user.id == post.user_id
+                        && input.permission.name == "posts.update"
+                        && input
+                            .contexts
+                            .iter()
+                            .any(|context| context.morph() == "team"))
+                })
+            })
+            .expect("nonempty name");
+        config
+            .conditions
+            .register("always", |_| Box::pin(async { Ok(true) }))
+            .expect("nonempty name");
+        config
+            .conditions
+            .register("unavailable", |_| {
+                Box::pin(async { Err(std::io::Error::other("condition unavailable").into()) })
+            })
+            .expect("nonempty name");
+    })
+    .create()
+}
+
 pub fn managing_every_ability() -> Application {
     configure_with(|config| config.manage_existing_permissions_only = false).create()
 }
