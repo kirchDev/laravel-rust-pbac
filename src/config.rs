@@ -5,6 +5,7 @@ use std::str::FromStr;
 use laravel::config::Section;
 
 use crate::access_policy::AccessPolicy;
+use crate::holders::HolderModels;
 
 /// The package's config section. The environment variables set the switches; an application
 /// changes the rest in its config callback:
@@ -23,6 +24,8 @@ pub struct PbacConfig {
     pub columns: Columns,
     pub keys: Keys,
     pub upgrade: Upgrade,
+    /// Models that can pass roles on to their members.
+    pub holder_models: HolderModels,
     /// Application policies, keyed by the short names stored in policy entries.
     pub policies: HashMap<String, AccessPolicy>,
     /// Whether an ability without a permission row is left undecided (`None`) for the

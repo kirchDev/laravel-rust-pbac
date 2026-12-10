@@ -44,6 +44,73 @@ fn with_policy() -> Application {
     common::configure_with(register_policies).create()
 }
 
+fn with_policy_and_holders() -> Application {
+    common::configure_with(|config| {
+        config.holder_models.register::<common::Organisation>(None);
+        config
+            .policies
+            .insert("sealed".to_owned(), AccessPolicy::new(|_| Ok(Some(false))));
+    })
+    .create()
+}
+
+#[laravel::test(app = with_policy_and_holders)]
+async fn policy_denials_take_precedence_and_inherited_grants_stay_live(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, _, post, _) = common::fixtures().await?;
+    let (team, project, _) = common::contexts().await?;
+    let pbac = app.resolve::<Pbac>().await;
+    let member = Role::find_or_create("member", Place::of(&team)).await?;
+    user.assign_role(&member, Place::of(&team)).await?;
+    let editor = Role::find_or_create("editor", Place::of(&project)).await?;
+    editor.give_permission_to("posts.edit", None).await?;
+    team.assign_role(&editor, Place::of(&project)).await?;
+    pbac.policies()
+        .save(
+            PolicySettings {
+                name: "sealed",
+                applies_to: "users",
+                all_permissions: true,
+                permissions: &[],
+                context: Some(Context::of(&team)),
+            },
+            None,
+        )
+        .await?;
+
+    let target = Target::of(&post);
+    with_contexts(
+        [&project],
+        cached(async {
+            let grant = pbac
+                .inspect(&user, "posts.edit", Some(target.clone()))
+                .await?
+                .expect("managed permission");
+            assert_eq!(grant.reason(), "pbac.role_permission_allowed");
+            assert_eq!(grant.trace().visible()[0].context["holder_id"], team.id);
+
+            let denied_target = target
+                .clone()
+                .in_contexts([Context::of(&project), Context::of(&team)]);
+            let denial = pbac
+                .inspect(&user, "posts.edit", Some(denied_target))
+                .await?
+                .expect("managed permission");
+            assert_eq!(denial.reason(), "pbac.policy_denied");
+
+            common::statement("DELETE FROM organisations WHERE id = 1").await?;
+            let decision = pbac
+                .inspect(&user, "posts.edit", Some(target))
+                .await?
+                .expect("managed permission");
+            assert_eq!(decision.reason(), "pbac.no_matching_role_permission");
+            Ok(())
+        }),
+    )
+    .await
+}
+
 fn register_policies(config: &mut PbacConfig) {
     config.policies.insert(
         "open-post".to_owned(),

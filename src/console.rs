@@ -2,7 +2,7 @@ use laravel::console::{Console, clap, command};
 
 use crate::context::{Context, Place, describe};
 use crate::error::PbacError;
-use crate::has_roles;
+use crate::has_roles::{self, RoleAssignment};
 use crate::key::Key;
 use crate::models::{RoleRef, settings};
 use crate::pbac::Pbac;
@@ -28,6 +28,9 @@ struct RoleArguments {
     /// `PbacConfig::default_morph`.
     #[arg(long = "type")]
     morph: Option<String>,
+    /// Limit inheritance to members with this role of the holder.
+    #[arg(long)]
+    only_for_role: Option<String>,
 }
 
 /// Assign a role to a model.
@@ -183,7 +186,10 @@ async fn change(
         config.keys.model_morph,
     );
 
-    let role = RoleRef::Name(arguments.role);
+    let role = match arguments.only_for_role {
+        Some(limit) => RoleAssignment::only_for(arguments.role, limit),
+        None => RoleAssignment::from(RoleRef::Name(arguments.role)),
+    };
     let changed = match change {
         Change::Assign => has_roles::assign(actor.clone(), role, place).await,
         Change::Revoke => has_roles::remove(actor.clone(), role, place).await,

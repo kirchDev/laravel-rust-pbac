@@ -104,6 +104,15 @@ pub fn redacting() -> Application {
         .create()
 }
 
+pub fn with_holders() -> Application {
+    configure_with(|config| {
+        config
+            .holder_models
+            .register::<Organisation>(Some("retired_at"));
+    })
+    .create()
+}
+
 pub fn with_custom_schema() -> Application {
     configure_with(|config| {
         config.tables.roles = "acl_roles".to_owned();
