@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::fmt::Display;
 
 use laravel::model::Model;
 use serde_json::json;
@@ -6,6 +7,7 @@ use serde_json::json;
 use crate::config::{LogOn, PbacConfig};
 use crate::context::{Context, active_contexts, effective};
 use crate::decision::{Decision, DecisionTrace};
+use crate::has_roles;
 use crate::models::Permission;
 use crate::policy_store::PolicyStore;
 use crate::query;
@@ -53,6 +55,16 @@ impl Pbac {
     #[must_use]
     pub const fn policies(&self) -> PolicyStore<'_> {
         PolicyStore::new(&self.config)
+    }
+
+    /// Remove the model's assignments, the roles and policies it owns, and its assignment lock.
+    /// The model may already be gone and its type need not be registered. The cleanup joins an
+    /// existing transaction on the default database connection and can be repeated safely.
+    ///
+    /// # Errors
+    /// Returns database errors and rolls back a failed cleanup.
+    pub async fn cleanup_model(&self, morph: &str, key: impl Display) -> laravel::Result<()> {
+        has_roles::cleanup_model(&Context::new(morph, key), &self.config).await
     }
 
     /// Decide whether `actor` may use `ability`, for every model or on `target`.

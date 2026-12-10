@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 
 use laravel::db::{self, col};
-use laravel::model::Model;
+use laravel::event::{Dispatcher, Event};
+use laravel::model::{Deleted, Model};
 
 use crate::config::KeyType;
+use crate::context::Context;
+use crate::has_roles::cleanup_model;
 use crate::key::Key;
+use crate::models::settings;
 
-/// Models whose direct assignments can be inherited by their members.
+/// Model types eligible for role inheritance and automatic access cleanup on deletion.
 #[derive(Clone, Debug, Default)]
 pub struct HolderModels {
     models: HashMap<&'static str, HolderModel>,
@@ -18,6 +22,7 @@ struct HolderModel {
     table: &'static str,
     key: &'static str,
     soft_delete_column: Option<&'static str>,
+    listen_for_deletion: fn(&mut Dispatcher),
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -37,8 +42,15 @@ impl HolderModels {
                 table: M::META.table,
                 key: M::META.key.name(),
                 soft_delete_column,
+                listen_for_deletion: listen_for_deletion::<M>,
             },
         );
+    }
+
+    pub(crate) fn listen_for_deletions(&self, events: &mut Dispatcher) {
+        for model in self.models.values() {
+            (model.listen_for_deletion)(events);
+        }
     }
 
     pub(crate) async fn is_live(
@@ -69,4 +81,12 @@ impl HolderModels {
         // A host table may use a collation that equates different spellings of a key.
         Ok(key.is_some_and(|key| key.to_string() == holder.key.to_string()))
     }
+}
+
+fn listen_for_deletion<M: Model>(events: &mut Dispatcher) {
+    events.listen_at_dispatch(deleted::<M>);
+}
+
+async fn deleted<M: Model>(event: Event<Deleted<M>>) -> laravel::Result<()> {
+    cleanup_model(&Context::of(&event.model), &settings()).await
 }

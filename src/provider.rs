@@ -35,6 +35,8 @@ impl ServiceProvider for PbacServiceProvider {
             .add::<RevokeRole>()
             .add::<PolicyCommand>();
         app.middleware().append(cache_per_request);
+        let holders = app.config().section::<PbacConfig>().holder_models.clone();
+        holders.listen_for_deletions(app.events());
         app.singleton(async |app| {
             let config = app.config();
             let production = config.app.env.is_production() && !config.app.debug;
