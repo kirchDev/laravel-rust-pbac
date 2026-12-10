@@ -1,7 +1,8 @@
 #!/bin/sh
 # Compares the tables this crate's migrations create with the ones laravel-pbac creates, on
 # SQLite, PostgreSQL, MySQL and MariaDB: on an empty database under three sets of settings, and as
-# an upgrade of a database that still holds organisation roles.
+# an upgrade of a database that still holds organisation roles. SQLite also starts from the
+# previous Rust release's schema.
 #
 #   scripts/schema-parity/run.sh [result directory]
 #
@@ -101,10 +102,10 @@ rust() {
 }
 
 failed=0
-# compare <engine> <case> <settings>: dump both databases of a case and print what differs.
+# compare <engine> <case> <settings> [reference case]: dump both databases and print differences.
 compare() {
-  php "$1" "$2_reference" "$3" dump.php >"$results/$1-$2.laravel-pbac.txt"
-  php "$1" "$2_own" "$3" dump.php >"$results/$1-$2.laravel-rust-pbac.txt"
+  php "$1" "${4:-$2}_reference" "$3" dump.php >"$results/$1-$2.laravel-pbac.txt"
+  php "$1" "${2}_own" "$3" dump.php >"$results/$1-$2.laravel-rust-pbac.txt"
   if diff -u "$results/$1-$2.laravel-pbac.txt" "$results/$1-$2.laravel-rust-pbac.txt" \
     >"$results/$1-$2.diff"; then
     echo "same      $1 $2"
@@ -133,6 +134,15 @@ for engine in ${PBAC_ENGINES:-sqlite postgres mysql mariadb}; do
   php "$engine" "${case}_reference" default reference.php upgrade
   rust "$engine" "${case}_own" default organisation
   compare "$engine" "$case" default
+
+  if [ "$engine" = sqlite ]; then
+    case=upgrade_rust
+    docker run --rm --network none -v "$sqlite:/sqlite" -v "$root/tests/fixtures:/fixtures:ro" \
+      "$php_image" php -r '$db = new PDO("sqlite:".$argv[1]); $db->exec(file_get_contents($argv[2]));' \
+      "/sqlite/${case}_own.sqlite" /fixtures/organisation-roles.sqlite.sql
+    rust "$engine" "${case}_own" default organisation
+    compare "$engine" "$case" default upgrade
+  fi
 done
 
 rm -f "$results/cargo.log"
