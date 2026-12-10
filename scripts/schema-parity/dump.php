@@ -16,6 +16,9 @@ $pdo = match ($driver) {
     default => new PDO("mysql:host={$connection['host']};dbname={$connection['database']};charset=utf8mb4", $connection['username'], $connection['password']),
 };
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+if ($driver === 'mysql' || $driver === 'mariadb') {
+    $pdo->exec("SET SESSION time_zone = '+00:00'");
+}
 
 /** @return list<array<string, mixed>> */
 $select = static function (string $sql, array $bindings = []) use ($pdo): array {
@@ -126,14 +129,9 @@ foreach ($tables as $table) {
     }
 }
 
-// The timestamps are the moment of the insert, which the two databases don't share.
 foreach (array_slice($tables, 0, 4) as $table) {
     echo "{$table}: rows\n";
-    $rows = array_map(static function (array $row) use ($line): string {
-        unset($row['created_at'], $row['updated_at']);
-
-        return $line($row);
-    }, $select('SELECT * FROM '.($driver === 'pgsql' || $driver === 'sqlite' ? '"'.$table.'"' : '`'.$table.'`')));
+    $rows = array_map($line, $select('SELECT * FROM '.($driver === 'pgsql' || $driver === 'sqlite' ? '"'.$table.'"' : '`'.$table.'`')));
     sort($rows);
     echo implode("\n", $rows), $rows === [] ? '' : "\n";
 }

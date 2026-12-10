@@ -69,6 +69,12 @@ if ($step === 'baseline') {
         ['id' => 5, 'organisation_id' => 7, 'name' => 'editor'],
     ]);
     DB::table('permissions')->insert([['id' => 1, 'name' => 'tickets.view'], ['id' => 2, 'name' => 'members.invite']]);
+    foreach (['roles', 'permissions'] as $table) {
+        DB::table($table)->where('id', 1)->update([
+            'created_at' => '2024-01-02 03:04:05',
+            'updated_at' => '2024-02-03 04:05:06',
+        ]);
+    }
     DB::table('role_has_permissions')->insert([
         ['permission_id' => 1, 'role_id' => 1, 'target_type' => null, 'target_id' => null],
         ['permission_id' => 2, 'role_id' => 2, 'target_type' => null, 'target_id' => null],

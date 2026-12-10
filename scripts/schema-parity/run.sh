@@ -1,8 +1,7 @@
 #!/bin/sh
 # Compares the tables this crate's migrations create with the ones laravel-pbac creates, on
 # SQLite, PostgreSQL, MySQL and MariaDB: on an empty database under three sets of settings, and as
-# an upgrade of a database that still holds organisation roles. SQLite also starts from the
-# previous Rust release's schema.
+# an upgrade from each package's previous schema with organisation roles.
 #
 #   scripts/schema-parity/run.sh [result directory]
 #
@@ -92,6 +91,9 @@ rust() {
     mysql) url="mysql://root:pbac@$id-mysql/$2" ;;
     mariadb) url="mariadb://root:pbac@$id-mariadb/$2" ;;
   esac
+  case $1:$2 in
+    mysql:upgrade_rust_own|mariadb:upgrade_rust_own) url="$url?timezone=%2B05%3A30" ;;
+  esac
   docker run --rm --network "$id" -v "$root:/src:ro" -v "$id-target:/target" \
     -v pbac-schema-parity-cargo:/usr/local/cargo/registry:ro -v "$sqlite:/sqlite" \
     -e CARGO_TARGET_DIR=/target -e PBAC_PARITY_URL="$url" -e PBAC_PARITY_SETTINGS="$3" \
@@ -135,14 +137,20 @@ for engine in ${PBAC_ENGINES:-sqlite postgres mysql mariadb}; do
   rust "$engine" "${case}_own" default organisation
   compare "$engine" "$case" default
 
-  if [ "$engine" = sqlite ]; then
-    case=upgrade_rust
-    docker run --rm --network none -v "$sqlite:/sqlite" -v "$root/tests/fixtures:/fixtures:ro" \
-      "$php_image" php -r '$db = new PDO("sqlite:".$argv[1]); $db->exec(file_get_contents($argv[2]));' \
-      "/sqlite/${case}_own.sqlite" /fixtures/organisation-roles.sqlite.sql
-    rust "$engine" "${case}_own" default organisation
-    compare "$engine" "$case" default upgrade
-  fi
+  case=upgrade_rust
+  database "$engine" "${case}_own"
+  fixture="$root/tests/fixtures/organisation-roles.$engine.sql"
+  case $engine in
+    sqlite) docker run --rm -i --network none -v "$sqlite:/sqlite" \
+      "$php_image" php -r '$db = new PDO("sqlite:".$argv[1]); $db->exec(stream_get_contents(STDIN));' \
+      "/sqlite/${case}_own.sqlite" <"$fixture" ;;
+    postgres) docker exec -i "$id-postgres" psql -q -v ON_ERROR_STOP=1 -U pbac "${case}_own" <"$fixture" ;;
+    mysql) docker exec -i "$id-mysql" mysql -uroot -ppbac "${case}_own" <"$fixture" ;;
+    mariadb) docker exec -i "$id-mariadb" mariadb -uroot -ppbac "${case}_own" \
+      <"$root/tests/fixtures/organisation-roles.mysql.sql" ;;
+  esac
+  rust "$engine" "${case}_own" default organisation
+  compare "$engine" "$case" default upgrade
 done
 
 rm -f "$results/cargo.log"

@@ -16,5 +16,7 @@ CREATE UNIQUE INDEX `model_has_roles_role_model_unique` on `model_has_roles` (`r
 INSERT INTO migrations (migration, batch) VALUES ('0001_01_01_000001_create_roles_table', 1), ('0001_01_01_000002_create_permissions_table', 1), ('0001_01_01_000003_create_role_has_permissions_table', 1), ('0001_01_01_000004_create_model_has_roles_table', 1);
 INSERT INTO roles (id, organisation_id, name) VALUES (1, NULL, 'support'), (2, 7, 'admin'), (3, 8, 'admin'), (5, 7, 'editor');
 INSERT INTO permissions (id, name) VALUES (1, 'tickets.view'), (2, 'members.invite');
+UPDATE roles SET created_at = '2024-01-02 03:04:05', updated_at = '2024-02-03 04:05:06' WHERE id = 1;
+UPDATE permissions SET created_at = '2024-01-02 03:04:05', updated_at = '2024-02-03 04:05:06' WHERE id = 1;
 INSERT INTO role_has_permissions (permission_id, role_id, target_type, target_id) VALUES (1, 1, NULL, NULL), (2, 2, NULL, NULL), (2, 3, 'post', 4);
 INSERT INTO model_has_roles (role_id, model_type, model_id) VALUES (1, 'user', 1), (2, 'user', 1), (3, 'user', 2);

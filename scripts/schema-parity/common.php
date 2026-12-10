@@ -25,7 +25,7 @@ function connection(): array
     return $driver === 'pgsql'
         ? $shared + ['port' => 5432, 'charset' => 'utf8', 'schema' => 'public', 'sslmode' => 'disable']
         // Each engine's own default collation, which ignores case as most applications' tables do.
-        : $shared + ['port' => 3306, 'charset' => 'utf8mb4', 'strict' => true,
+        : $shared + ['port' => 3306, 'charset' => 'utf8mb4', 'strict' => true, 'timezone' => '+00:00',
             'collation' => $driver === 'mysql' ? 'utf8mb4_0900_ai_ci' : 'utf8mb4_uca1400_ai_ci'];
 }
 
