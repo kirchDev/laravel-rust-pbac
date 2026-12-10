@@ -26,7 +26,7 @@ pub struct PbacConfig {
     pub keys: Keys,
     pub upgrade: Upgrade,
     pub conditions: PermissionConditions,
-    /// Models that can pass roles on to their members.
+    /// Models that pass on roles or have their access data cleaned up on deletion.
     pub holder_models: HolderModels,
     /// Application policies, keyed by the short names stored in policy entries.
     pub policies: HashMap<String, AccessPolicy>,
