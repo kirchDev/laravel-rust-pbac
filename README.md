@@ -29,7 +29,7 @@ That's it. Tenant-aware authorization in one call, answered from a per-request c
 cargo add laravel-rust-pbac
 ```
 
-The package brings no database driver of its own: it uses whichever one your application enables on `laravel-rust` (`database-sqlite`, `database-postgres` or `database-mysql`).
+This package requires `laravel-rust` 0.3. It uses whichever database driver your application enables (`database-sqlite`, `database-postgres` or `database-mysql`).
 
 Register the provider. It brings the config, migrations, console commands, per-request cache and the `Pbac` service:
 

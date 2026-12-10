@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 
-use laravel::db::{self, AnyTransaction, Condition, Expr, Values, col, sqlx::AssertSqlSafe};
+use laravel::db::{self, AssertSqlSafe, Condition, Expr, Transaction, Values, col};
 use laravel::model::Model;
 use sha2::{Digest, Sha256};
 
@@ -252,7 +252,7 @@ async fn sync(actor: Target, roles: Vec<RoleAssignment>, place: Place) -> larave
 }
 
 async fn lock_holder(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     morph: &str,
     id: &str,
     config: &PbacConfig,

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use laravel::db::{AnyRow, Decode, Nullable, Value};
+use laravel::db::{Decode, Nullable, Row, Value};
 use laravel::str::{Ulid, Uuid};
 
 use crate::config::KeyType;
@@ -119,7 +119,7 @@ impl From<Ulid> for Key {
 }
 
 impl Decode for Key {
-    fn decode(row: &AnyRow, index: usize) -> laravel::Result<Self> {
+    fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         if let Ok(id) = i64::decode(row, index) {
             return Ok(Self::Int(id));
         }

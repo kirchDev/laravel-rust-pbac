@@ -1,8 +1,8 @@
-use laravel::db::{AnyTransaction, Driver, col};
+use laravel::db::{Transaction, Driver, col};
 
 use crate::migration::{config, key_column, quote, statement};
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = config();
     let tables = &config.tables;
     let role = config.columns.role_pivot_key.as_str();

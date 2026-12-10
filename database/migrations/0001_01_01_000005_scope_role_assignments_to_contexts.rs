@@ -1,4 +1,4 @@
-use laravel::db::{AnyTransaction, Driver, Value};
+use laravel::db::{Transaction, Driver, Value};
 
 use crate::error::PbacError;
 use crate::migration::{
@@ -10,7 +10,7 @@ use crate::migration::{
 ///
 /// Everything that can stop the migration is checked before the first change: MySQL and MariaDB
 /// commit every schema change on its own, so a later stop would leave the tables half converted.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = config();
     let driver = tx.driver();
     let roles = config.tables.roles.as_str();
@@ -43,7 +43,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     if let Some(legacy) = &legacy {
         let legacy = quote(driver, legacy);
         let scoped = tx
-            .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            .query(laravel::db::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE {legacy} IS NOT NULL"
             )))
             .scalar::<i64>()
@@ -136,7 +136,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                 Driver::Postgres => "VARCHAR(191)",
                 _ => "TEXT",
             };
-            tx.query(laravel::db::sqlx::AssertSqlSafe(format!(
+            tx.query(laravel::db::AssertSqlSafe(format!(
                 "UPDATE {table} SET context_type = {}, context_id = CAST({legacy} AS {text}) \
                  WHERE {legacy} IS NOT NULL",
                 placeholder(driver, 1),
@@ -184,7 +184,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
 /// Drop the organisation column, and first the indexes that name it.
 async fn drop_organisation(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     roles: &str,
     column: &str,
 ) -> laravel::Result<()> {

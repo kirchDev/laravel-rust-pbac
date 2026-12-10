@@ -1,10 +1,10 @@
 use laravel::db::schema::Blueprint;
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 use crate::config::KeyType;
-use crate::migration::{config, mysql, rows};
+use crate::migration::{config, key_column, mysql, rows};
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = config();
     let tables = &config.tables;
     let kind = config.keys.primary;
@@ -47,8 +47,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             (KeyType::Id, _) if primary => table.big_increments(name),
             (KeyType::Id, _) => table.big_integer(name).unsigned(),
             (_, Some(length)) => table.binary(name).length(length),
-            (KeyType::Uuid, None) => table.uuid(name),
-            (KeyType::Ulid, None) => table.ulid(name),
+            (KeyType::Uuid | KeyType::Ulid, None) => key_column(table, name, kind),
         };
         if kind == KeyType::Id {
             return;

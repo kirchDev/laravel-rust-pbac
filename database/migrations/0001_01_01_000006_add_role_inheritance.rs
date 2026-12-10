@@ -1,11 +1,11 @@
-use laravel::db::{AnyTransaction, Driver};
+use laravel::db::{Transaction, Driver};
 
 use crate::config::KeyType;
 use crate::migration::{config, key_column, mysql, quote, rows, statement};
 
 /// Lets an assignment be limited to the holders of one role (`only_for_role_id`), and keeps an
 /// assignment unique with and without such a limit.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = config();
     let driver = tx.driver();
     let assignments = config.tables.model_has_roles.as_str();

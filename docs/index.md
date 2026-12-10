@@ -4,7 +4,8 @@ description: Guides for laravel-rust-pbac that go beyond the README — policies
 navigation: false
 ---
 
-These pages carry what the README cannot hold on one screen.
+This package requires Laravel for Rust 0.3. If you are upgrading an existing
+application, follow the [framework upgrade guide](https://github.com/laravel/rust-framework/blob/v0.3.0/docs/upgrade.md).
 
 ::page-cards
 ::
