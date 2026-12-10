@@ -10,16 +10,7 @@ use crate::console::{AssignRole, RevokeRole};
 use crate::error::PbacError;
 use crate::pbac::Pbac;
 
-/// The columns of the roles table that never held an organisation.
-const ROLE_COLUMNS: [&str; 7] = [
-    "id",
-    "name",
-    "created_at",
-    "updated_at",
-    "context_type",
-    "context_id",
-    "pbac_global",
-];
+const LEGACY_ROLE_COLUMNS: [&str; 4] = ["id", "name", "created_at", "updated_at"];
 
 /// Registers the PBAC config, migrations, commands, the per-request cache and the [`Pbac`]
 /// service.
@@ -83,10 +74,9 @@ impl ServiceProvider for PbacServiceProvider {
             .into());
         }
 
-        // The upgrade finds the old column by this name, so it can't be one the roles table has
-        // anyway.
+        // These columns existed whether or not organisations were enabled.
         let legacy = config.upgrade.organisation_column.as_str();
-        if ROLE_COLUMNS
+        if LEGACY_ROLE_COLUMNS
             .iter()
             .any(|column| column.eq_ignore_ascii_case(legacy))
         {

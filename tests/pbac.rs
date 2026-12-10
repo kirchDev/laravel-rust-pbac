@@ -230,9 +230,9 @@ async fn two_tables_with_one_name_stop_the_application_from_booting() {
 }
 
 #[laravel::test]
-async fn an_organisation_column_named_like_a_roles_column_stops_the_application_from_booting() {
+async fn an_organisation_column_named_like_a_legacy_roles_column_stops_booting() {
     let error = common::changing(common::unmigrated(), |config| {
-        config.upgrade.organisation_column = "context_id".to_owned()
+        config.upgrade.organisation_column = "NAME".to_owned()
     })
     .create()
     .boot()

@@ -24,16 +24,21 @@ fn upgrading() -> Application {
     knowing_the_organisation_model().create()
 }
 
-fn upgrading_tenants() -> Application {
-    common::changing(knowing_the_organisation_model(), |config| {
-        config.upgrade.organisation_column = "tenant_id".to_owned();
+fn upgrading_column(column: &str) -> Application {
+    let column = column.to_owned();
+    common::changing(knowing_the_organisation_model(), move |config| {
+        config.upgrade.organisation_column = column.clone();
     })
     .create()
 }
 
 async fn organisation_roles() -> laravel::Result<()> {
+    organisation_roles_with_column("organisation_id").await
+}
+
+async fn organisation_roles_with_column(column: &str) -> laravel::Result<()> {
     for sql in ORGANISATION_ROLES.lines().filter(|line| !line.is_empty()) {
-        statement(sql.trim_end_matches(';')).await?;
+        statement(sql.trim_end_matches(';').replace("organisation_id", column)).await?;
     }
     Ok(())
 }
@@ -118,19 +123,39 @@ async fn organisation_roles_become_roles_of_that_context(app: Application) -> la
 async fn an_upgraded_database_has_the_tables_of_a_fresh_one(
     app: Application,
 ) -> laravel::Result<()> {
+    async fn tables() -> laravel::Result<Vec<Vec<String>>> {
+        let mut tables = Vec::new();
+        for table in [
+            "roles",
+            "permissions",
+            "role_has_permissions",
+            "model_has_roles",
+            "pbac_assignment_locks",
+            "policies",
+            "policy_has_permissions",
+        ] {
+            tables.push(shape(table).await?);
+        }
+        Ok(tables)
+    }
+
     let fresh = unmigrated();
-    let (fresh_roles, fresh_assignments) = fresh
+    let fresh_tables = fresh
         .scope(async || {
             fresh.command("migrate").await.assert_successful();
-            Ok::<_, laravel::Error>((shape("roles").await?, shape("model_has_roles").await?))
+            tables().await
         })
         .await?;
 
     organisation_roles().await?;
     app.command("migrate").await.assert_successful();
 
-    assert_eq!(shape("roles").await?, fresh_roles);
-    assert_eq!(shape("model_has_roles").await?, fresh_assignments);
+    assert_eq!(tables().await?, fresh_tables);
+    assert!(column(
+        "SELECT name FROM sqlite_master WHERE name = 'role_has_permissions' AND sql LIKE '%CHECK%'"
+    )
+    .await?
+    .is_empty());
     Ok(())
 }
 
@@ -203,23 +228,81 @@ async fn a_database_with_only_global_roles_needs_no_organisation_model(
     Ok(())
 }
 
-#[laravel::test(app = upgrading_tenants)]
-async fn the_organisation_column_is_found_under_its_configured_name(
-    app: Application,
-) -> laravel::Result<()> {
-    for sql in ORGANISATION_ROLES.lines().filter(|line| !line.is_empty()) {
-        statement(
-            sql.trim_end_matches(';')
-                .replace("organisation_id", "tenant_id"),
-        )
+#[laravel::test]
+async fn the_organisation_column_is_found_under_its_configured_name() -> laravel::Result<()> {
+    for column in ["tenant_id", "context_type", "context_id"] {
+        let app = upgrading_column(column);
+        app.boot().await?;
+        app.scope(async || {
+            organisation_roles_with_column(column).await?;
+
+            app.command("migrate").await.assert_successful();
+
+            assert_eq!(
+                roles().await?,
+                [
+                    "1 support - -",
+                    "2 admin organisation 7",
+                    "3 admin organisation 8",
+                    "5 editor organisation 7"
+                ]
+            );
+            let acme = Context::new("organisation", 7);
+            assert_eq!(Role::resolve("admin", &acme).await?.context, Some(acme));
+            Ok::<_, laravel::Error>(())
+        })
         .await?;
     }
+    Ok(())
+}
 
-    app.command("migrate").await.assert_successful();
+#[laravel::test(app = upgrading)]
+async fn the_upgrade_stops_if_the_organisation_index_names_a_different_column(
+    app: Application,
+) -> laravel::Result<()> {
+    organisation_roles_with_column("tenant_id").await?;
+    statement("UPDATE roles SET name = 'owner' WHERE id = 3").await?;
+    let before = common::definitions().await?;
 
-    assert_eq!(roles().await?.len(), 4);
-    assert!(statement("SELECT tenant_id FROM roles").await.is_err());
-    let acme = Context::new("organisation", 7);
-    assert_eq!(Role::resolve("admin", &acme).await?.context, Some(acme));
+    app.command("migrate")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("PbacConfig::upgrade.organisation_column")
+        .assert_error_output_contains("tenant_id");
+
+    assert_eq!(common::definitions().await?, before);
+    assert_eq!(
+        column("SELECT tenant_id || '' FROM roles WHERE id = 2").await?,
+        ["7"]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_blank_morph_stops_the_upgrade_only_when_a_role_has_an_organisation()
+-> laravel::Result<()> {
+    for morph in ["", " \t"] {
+        let app = common::changing(common::unmigrated(), move |config| {
+            config.upgrade.organisation_morph = Some(morph.to_owned());
+        })
+        .create();
+        app.boot().await?;
+        app.scope(async || {
+            organisation_roles().await?;
+            let before = common::definitions().await?;
+
+            app.command("migrate")
+                .await
+                .assert_failed()
+                .assert_error_output_contains("PbacConfig::upgrade.organisation_morph");
+            assert_eq!(common::definitions().await?, before);
+
+            statement("DELETE FROM roles WHERE organisation_id IS NOT NULL").await?;
+            app.command("migrate").await.assert_successful();
+            assert_eq!(roles().await?, ["1 support - -"]);
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
     Ok(())
 }

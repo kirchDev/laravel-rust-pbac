@@ -13,14 +13,33 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     let driver = tx.driver();
     let roles = config.tables.roles.as_str();
     let table = quote(driver, roles);
-    let legacy = config.upgrade.organisation_column.as_str();
+    let configured = config.upgrade.organisation_column.as_str();
+    let indexes = tx.schema().indexes(roles).await?;
+    if let Some(column) = indexes
+        .iter()
+        .find(|index| index.name == "roles_organisation_foreign_key_index")
+        .and_then(|index| index.columns.first())
+        .filter(|column| !column.eq_ignore_ascii_case(configured))
+    {
+        return Err(PbacError::InvalidConfig {
+            setting: "upgrade.organisation_column",
+            reason: format!("the legacy roles index uses `{column}`, but the setting names `{configured}`"),
+        }
+        .into());
+    }
     let legacy = tx
         .schema()
-        .has_column(roles, legacy)
+        .has_column(roles, configured)
         .await?
-        .then(|| quote(driver, legacy));
+        .then_some(configured);
+    let organisation = config
+        .upgrade
+        .organisation_morph
+        .as_deref()
+        .filter(|morph| !morph.trim().is_empty());
 
     if let Some(legacy) = &legacy {
+        let legacy = quote(driver, legacy);
         let scoped = tx
             .query(laravel::db::sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE {legacy} IS NOT NULL"
@@ -28,13 +47,15 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             .scalar::<i64>()
             .await?
             .unwrap_or(0);
-        if scoped > 0 && config.upgrade.organisation_morph.is_none() {
+        if scoped > 0 && organisation.is_none() {
             return Err(PbacError::MissingOrganisationMorph { roles: scoped }.into());
         }
     }
     let global = legacy
         .as_ref()
-        .map_or_else(String::new, |legacy| format!(" WHERE {legacy} IS NULL"));
+        .map_or_else(String::new, |legacy| {
+            format!(" WHERE {} IS NULL", quote(driver, legacy))
+        });
     let conflicts = rows(
         tx,
         format!("SELECT name FROM {table}{global} GROUP BY name HAVING COUNT(*) > 1 ORDER BY name"),
@@ -62,6 +83,28 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         },
         _ => ("VARCHAR(255)".to_owned(), "VARCHAR(191)".to_owned(), ", ADD"),
     };
+
+    // The old schema let the organisation use either of the names the new columns need.
+    let legacy = if let Some(column) = legacy.filter(|column| {
+        ["context_type", "context_id"]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(column))
+    }) {
+        let temporary = "pbac_legacy_organisation";
+        if tx.schema().has_column(roles, temporary).await? {
+            return Err(PbacError::InvalidConfig {
+                setting: "upgrade.organisation_column",
+                reason: format!("cannot move `{column}` while `{temporary}` exists on `{roles}`"),
+            }
+            .into());
+        }
+        tx.schema()
+            .alter(roles, |table| table.rename_column(column, temporary))
+            .await?;
+        Some(temporary)
+    } else {
+        legacy
+    };
     statement(tx, format!("ALTER TABLE {table} ADD COLUMN context_type {morph} NULL")).await?;
     statement(
         tx,
@@ -79,8 +122,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         })
         .await?;
 
-    if let Some(legacy) = &legacy {
-        if let Some(organisation) = &config.upgrade.organisation_morph {
+    if let Some(legacy) = legacy {
+        if let Some(organisation) = organisation {
             let text = match driver {
                 Driver::MySql | Driver::MariaDb => "CHAR",
                 Driver::Postgres => "VARCHAR(191)",
@@ -89,13 +132,14 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             tx.query(laravel::db::sqlx::AssertSqlSafe(format!(
                 "UPDATE {table} SET context_type = {}, context_id = CAST({legacy} AS {text}) \
                  WHERE {legacy} IS NOT NULL",
-                placeholder(driver, 1)
+                placeholder(driver, 1),
+                legacy = quote(driver, legacy),
             )))
-            .bind(Value::Text(Some(organisation.as_str().into())))
+            .bind(Value::Text(Some(organisation.into())))
             .statement()
             .await?;
         }
-        drop_organisation(tx, roles, &config.upgrade.organisation_column).await?;
+        drop_organisation(tx, roles, legacy).await?;
     }
 
     if mysql(driver) {
