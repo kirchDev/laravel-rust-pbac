@@ -55,6 +55,13 @@ pub enum PbacError {
     #[status(500)]
     ConflictingRoles { names: String },
 
+    /// An existing UTC value falls outside the database's timestamp range.
+    #[error(
+        "The legacy timestamp column {table}.{column} contains a value outside the TIMESTAMP range."
+    )]
+    #[status(500)]
+    InvalidLegacyTimestamp { table: String, column: String },
+
     /// An identity column has a type the migration can't convert to an exact comparison.
     #[error("Convert the custom identity column {table}.{column} to {collation} before migrating.")]
     #[status(500)]

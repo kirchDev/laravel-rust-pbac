@@ -1,7 +1,9 @@
 use laravel::db::{AnyTransaction, Driver, Value};
 
 use crate::error::PbacError;
-use crate::migration::{Exact, config, mysql, placeholder, quote, rows, statement};
+use crate::migration::{
+    Exact, config, mysql, placeholder, quote, reconcile_timestamps, rows, statement,
+};
 
 /// Gives roles their context columns. A role that still belongs to an organisation becomes a role
 /// whose context is that organisation, keeping its key, its grants and its assignments.
@@ -85,19 +87,24 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     };
 
     // The old schema let the organisation use either of the names the new columns need.
-    let legacy = if let Some(column) = legacy.filter(|column| {
+    let colliding = legacy.filter(|column| {
         ["context_type", "context_id"]
             .iter()
             .any(|name| name.eq_ignore_ascii_case(column))
-    }) {
-        let temporary = "pbac_legacy_organisation";
-        if tx.schema().has_column(roles, temporary).await? {
-            return Err(PbacError::InvalidConfig {
-                setting: "upgrade.organisation_column",
-                reason: format!("cannot move `{column}` while `{temporary}` exists on `{roles}`"),
-            }
-            .into());
+    });
+    let temporary = "pbac_legacy_organisation";
+    if let Some(column) = colliding
+        && tx.schema().has_column(roles, temporary).await?
+    {
+        return Err(PbacError::InvalidConfig {
+            setting: "upgrade.organisation_column",
+            reason: format!("cannot move `{column}` while `{temporary}` exists on `{roles}`"),
         }
+        .into());
+    }
+
+    reconcile_timestamps(tx, [roles, &config.tables.permissions]).await?;
+    let legacy = if let Some(column) = colliding {
         tx.schema()
             .alter(roles, |table| table.rename_column(column, temporary))
             .await?;
