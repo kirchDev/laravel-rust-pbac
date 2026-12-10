@@ -1,6 +1,8 @@
 use std::fmt;
 
-use laravel::db::{self, AnyRow, Builder, Condition, FromRow, IntoExpr, Values, col};
+use laravel::db::{
+    self, AnyConnection, AnyRow, Builder, Condition, FromRow, IntoExpr, Values, col,
+};
 
 use crate::cache;
 use crate::config::PbacConfig;
@@ -127,24 +129,32 @@ async fn insert(table: &str, row: Values, config: &PbacConfig) -> laravel::Resul
 }
 
 impl Permission {
-    fn query(config: &PbacConfig) -> Builder {
-        db::table(config.tables.permissions.as_str()).select(["id", "name"])
-    }
-
     /// Find the permission named `name`.
     ///
     /// # Errors
     ///
     /// Fails when the query fails.
     pub async fn find_by_name(name: &str) -> laravel::Result<Option<Self>> {
-        if let Some(permission) = cache::permission(name).await {
+        Self::find_on(&db::default_connection()?, &settings(), name).await
+    }
+
+    pub(crate) async fn find_on(
+        connection: &AnyConnection,
+        config: &PbacConfig,
+        name: &str,
+    ) -> laravel::Result<Option<Self>> {
+        let table = &config.tables.permissions;
+        if let Some(permission) = cache::permission(connection, table, name).await {
             return Ok(permission);
         }
-        let permission = Self::query(&settings())
+        let permission = connection
+            .table(table.as_str())
+            .use_write_connection()
+            .select(["id", "name"])
             .filter(col("name").eq(name))
             .first::<Self>()
             .await?;
-        cache::remember_permission(name, permission.as_ref()).await;
+        cache::remember_permission(connection, table, name, permission.as_ref()).await;
         Ok(permission)
     }
 
