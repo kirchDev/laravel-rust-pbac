@@ -24,9 +24,15 @@ impl Key {
 
     /// Parse a key typed on the command line.
     pub(crate) fn parse(text: &str, kind: KeyType) -> Self {
-        match (kind, text.parse()) {
-            (KeyType::Id, Ok(id)) => Self::Int(id),
-            _ => Self::Text(text.to_owned()),
+        let fallback = |_| Self::Text(text.to_owned());
+        match kind {
+            KeyType::Id => text.parse().map_or_else(fallback, Self::Int),
+            KeyType::Uuid => text
+                .parse::<Uuid>()
+                .map_or_else(|_| Self::from(text), Self::from),
+            KeyType::Ulid => text
+                .parse::<Ulid>()
+                .map_or_else(|_| Self::from(text), Self::from),
         }
     }
 

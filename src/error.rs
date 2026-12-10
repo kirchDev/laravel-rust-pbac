@@ -26,6 +26,16 @@ pub enum PbacError {
     #[status(404)]
     RoleNotFound { role: String, place: String },
 
+    /// A global role cannot be inherited, so it cannot have a membership limit.
+    #[error("A global role cannot have an inheritance limit.")]
+    #[status(422)]
+    GlobalRoleLimit,
+
+    /// A limit supplied by name must name a role.
+    #[error("The inheritance limit must name a non-empty role.")]
+    #[status(422)]
+    EmptyRoleLimit,
+
     /// A console command was not told one place: `--global`, or a context type and id.
     #[error("{0}")]
     #[status(422)]

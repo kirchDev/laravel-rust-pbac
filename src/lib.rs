@@ -11,6 +11,7 @@ mod context;
 mod decision;
 mod error;
 mod has_roles;
+mod holders;
 mod key;
 mod migration;
 mod models;
@@ -27,7 +28,8 @@ pub use context::{
 };
 pub use decision::{Decision, DecisionTrace, TraceEntry};
 pub use error::PbacError;
-pub use has_roles::HasRoles;
+pub use has_roles::{HasRoles, RoleAssignment};
+pub use holders::HolderModels;
 pub use key::Key;
 pub use models::{Permission, Role, RoleRef};
 pub use pbac::Pbac;
