@@ -74,10 +74,41 @@ A grant can also target a single model: `role.give_permission_to("posts.delete",
 - **🎭 Roles & permissions** — grants for every model or for one target model, integer / UUID / ULID keys.
 - **🏢 Contexts** — a role is global or belongs to one model: an organisation, a team, a project. The active contexts are task-local, so they end with the future they wrap and never leak into another request.
 - **🚪 Policy integration** — `Pbac::access` returns a Laravel for Rust `Access`, ready for `#[policy]` methods.
-- **⚡ Per-request cache** — repeated checks in one request are free; every write through the package forgets it.
+- **⚡ Per-request cache** — repeated checks can reuse unconditional decisions. Every write through the package clears the cache.
 - **🔍 Decision trace** — the steps behind every decision, redacted in production; optional structured logging.
 - **🧰 Configurable schema** — table names, column names and key types, read when the migrations run.
 - **🔁 Shared database with laravel-pbac** — same tables, same migration names: a PHP and a Rust application can authorize against one database.
+
+## Conditions on role permissions
+
+Register an async callback in the application's config. The grant stores its name in the shared database, so use the same name in each application that needs to evaluate it.
+
+```rust
+Application::configure().with_config(|config, _| {
+    config
+        .section_mut::<laravel_pbac::PbacConfig>()
+        .conditions
+        .register("owns-post", |input| {
+            Box::pin(async move {
+                let Some(user) = input.actor.downcast_ref::<User>() else {
+                    return Ok(false);
+                };
+                let Some(post) = input.record.downcast_ref::<Post>() else {
+                    return Ok(false);
+                };
+                Ok(user.id == post.user_id)
+            })
+        })
+        .expect("condition name is nonempty");
+});
+
+author.give_permission_to_with_condition("posts.update", None, "owns-post").await?;
+pbac.allows(&user, "posts.update", Some(Target::of(&post))).await?;
+```
+
+Each callback receives the actor, permission, all active contexts and the supplied record. A grant with a condition can allow only when there is a record from `Target::of` and the registered callback returns `Ok(true)`. Other eligible grants can still allow. Checks with any eligible conditional grant run without caching the decision.
+
+To change a grant's condition, revoke the grant and grant it again. `permission_names` lists abilities granted without a target or condition.
 
 ## 🚪 Authorizing in policies
 
@@ -263,11 +294,11 @@ The provider's middleware gives every HTTP request its own cache for decisions a
 
 ```rust
 laravel_pbac::cached(async {
-    // Checks that matched only direct assignments can be answered from memory.
+    // Checks based only on direct assignments and unconditional grants can be cached.
 }).await;
 ```
 
-A decision is remembered for the actor, the ability, the target and the contexts that counted for the check. When a check matches an inherited assignment, the next check looks up the holder again, even if the previous check found it deleted. The cache is bypassed inside a database transaction because the transaction can roll back.
+A decision is remembered for the actor, the ability, the target and the contexts that counted for the check. When a check matches an inherited assignment, the next check looks up the holder again, even if the previous check found it deleted. Eligible conditional grants also bypass the cache, so each check can use the current record. The cache is bypassed inside a database transaction because the transaction can roll back.
 
 Every write through the package — roles, permissions, grants, assignments — forgets the cache. A write that bypasses the package calls `laravel_pbac::forget_cached()`. To drop the middleware, remove it in your application's `with_middleware`: `middleware.remove::<laravel_pbac::cache_per_request>()`.
 

@@ -1,4 +1,6 @@
+use std::any::Any;
 use std::fmt;
+use std::sync::Arc;
 
 use laravel::db::{Expr, IntoExpr};
 use laravel::model::Model;
@@ -7,28 +9,29 @@ use crate::config::KeyType;
 use crate::context::Context;
 use crate::key::Key;
 
-/// A model as PBAC stores it: its morph type and its key.
+/// A model's identity and, when supplied, a snapshot of the model for conditions.
 ///
 /// The morph type is Laravel for Rust's `Meta::morph`: the struct name in snake case unless
 /// `#[model(morph = "..")]` sets one.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Target {
     morph: String,
     key: Expr,
     display: String,
     contexts: Option<Vec<Context>>,
+    model: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Target {
-    /// Identify `model` by its morph type and key.
+    /// Identify `model` and give conditions its current attributes.
     pub fn of<M: Model>(model: &M) -> Self {
-        let key = M::META.key.get(model);
-        Self {
-            morph: M::META.morph.to_owned(),
-            key: key.clone().into_expr(),
-            display: key.to_string(),
-            contexts: None,
-        }
+        let mut target = Self::identity_of(model);
+        target.model = Some(Arc::new(model.clone()));
+        target
+    }
+
+    pub(crate) fn identity_of<M: Model>(model: &M) -> Self {
+        Self::new(M::META.morph, M::META.key.get(model).clone())
     }
 
     /// Identify a model by a morph type and key alone, such as one typed on the command line.
@@ -39,6 +42,7 @@ impl Target {
             key: key.into_expr(),
             display,
             contexts: None,
+            model: None,
         }
     }
 
@@ -48,6 +52,7 @@ impl Target {
             key: key.bind(kind).into_expr(),
             display: key.to_string(),
             contexts: None,
+            model: None,
         }
     }
 
@@ -80,6 +85,21 @@ impl Target {
     /// The key as a string.
     pub(crate) fn id(&self) -> &str {
         &self.display
+    }
+
+    pub(crate) fn model(&self) -> Option<&(dyn Any + Send + Sync)> {
+        self.model.as_deref()
+    }
+}
+
+impl fmt::Debug for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Target")
+            .field("morph", &self.morph)
+            .field("key", &self.key)
+            .field("display", &self.display)
+            .field("contexts", &self.contexts)
+            .finish()
     }
 }
 

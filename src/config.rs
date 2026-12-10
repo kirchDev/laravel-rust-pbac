@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use laravel::config::Section;
 
+use crate::conditions::PermissionConditions;
 use crate::holders::HolderModels;
 
 /// The package's config section. The environment variables set the switches; an application
@@ -22,6 +23,7 @@ pub struct PbacConfig {
     pub columns: Columns,
     pub keys: Keys,
     pub upgrade: Upgrade,
+    pub conditions: PermissionConditions,
     /// Models that can pass roles on to their members.
     pub holder_models: HolderModels,
     /// Whether an ability without a permission row is left undecided (`None`) for the

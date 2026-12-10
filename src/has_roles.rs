@@ -58,7 +58,7 @@ pub trait HasRoles: Model {
         role: impl Into<RoleAssignment>,
         place: impl Into<Place>,
     ) -> impl Future<Output = laravel::Result<()>> + Send {
-        assign(Target::of(self), role.into(), place.into())
+        assign(Target::identity_of(self), role.into(), place.into())
     }
 
     /// Remove all assignments of `role`, or just its matching assignment when a limit is supplied.
@@ -67,7 +67,7 @@ pub trait HasRoles: Model {
         role: impl Into<RoleAssignment>,
         place: impl Into<Place>,
     ) -> impl Future<Output = laravel::Result<()>> + Send {
-        remove(Target::of(self), role.into(), place.into())
+        remove(Target::identity_of(self), role.into(), place.into())
     }
 
     /// Whether the model has `role`. `false` as well when the place is left open while none or
@@ -77,7 +77,7 @@ pub trait HasRoles: Model {
         role: impl Into<RoleRef>,
         place: impl Into<Place>,
     ) -> impl Future<Output = laravel::Result<bool>> + Send {
-        has(Target::of(self), role.into(), place.into())
+        has(Target::identity_of(self), role.into(), place.into())
     }
 
     /// Make `roles` the roles the model has in `place`, leaving the roles it has elsewhere
@@ -91,18 +91,18 @@ pub trait HasRoles: Model {
         place: impl Into<Place>,
     ) -> impl Future<Output = laravel::Result<()>> + Send {
         let roles = roles.into_iter().map(Into::into).collect();
-        sync(Target::of(self), roles, place.into())
+        sync(Target::identity_of(self), roles, place.into())
     }
 
     /// Every role assigned to the model, wherever it belongs, ordered by name.
     fn roles(&self) -> impl Future<Output = laravel::Result<Vec<Role>>> + Send {
-        roles(Target::of(self))
+        roles(Target::identity_of(self))
     }
 
-    /// The names of the permissions the model's roles grant for every model, counting the global
-    /// roles and the roles of the active contexts.
+    /// The names of the permissions the model's roles grant without a target or condition,
+    /// counting the global roles and the roles of the active contexts.
     fn permission_names(&self) -> impl Future<Output = laravel::Result<Vec<String>>> + Send {
-        let actor = Target::of(self);
+        let actor = Target::identity_of(self);
         async move { query::untargeted_permission_names(&actor, &effective(None), &settings()).await }
     }
 }

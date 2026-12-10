@@ -5,6 +5,7 @@
 //! PHP and a Rust application can share one database.
 
 mod cache;
+mod conditions;
 mod config;
 mod console;
 mod context;
@@ -21,6 +22,7 @@ mod query;
 mod target;
 
 pub use cache::{cache_per_request, cached, forget_cached};
+pub use conditions::{ConditionFuture, ConditionInput, PermissionConditions};
 pub use config::{Columns, KeyType, Keys, LogOn, PbacConfig, Tables, Upgrade};
 pub use console::{AssignRole, RevokeRole};
 pub use context::{

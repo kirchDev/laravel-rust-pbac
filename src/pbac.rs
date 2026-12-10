@@ -56,9 +56,8 @@ impl Pbac {
     /// [`manage_existing_permissions_only`](PbacConfig::manage_existing_permissions_only) is on:
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
-    /// Inside [`cached`](crate::cached) — every request, through the provider's middleware — a
-    /// repeated check is answered from memory unless it matched inherited assignments or runs
-    /// inside a database transaction.
+    /// Inside [`cached`](crate::cached), repeated checks can reuse decisions based only on
+    /// direct assignments and unconditional grants outside a database transaction.
     ///
     /// # Errors
     ///
@@ -69,28 +68,29 @@ impl Pbac {
         ability: &str,
         target: Option<Target>,
     ) -> laravel::Result<Option<Decision>> {
-        let actor = Target::of(actor);
+        let identity = Target::identity_of(actor);
         let contexts = effective(target.as_ref().and_then(Target::contexts));
-        let key = cache_key(&actor, ability, &contexts, target.as_ref());
+        let key = cache_key(&identity, ability, &contexts, target.as_ref());
         if let Some(decision) = cache::decision(&key).await {
             return Ok(decision);
         }
 
         let (decision, cacheable) = self
-            .decide(&actor, ability, target.as_ref(), &contexts)
+            .decide(actor, &identity, ability, target.as_ref(), &contexts)
             .await?;
         if cacheable {
             cache::remember_decision(key, decision.as_ref()).await;
         }
         if let Some(decision) = &decision {
-            self.log(&actor, ability, decision);
+            self.log(&identity, ability, decision);
         }
         Ok(decision)
     }
 
     async fn decide(
         &self,
-        actor: &Target,
+        actor: &impl Model,
+        identity: &Target,
         ability: &str,
         target: Option<&Target>,
         contexts: &[Context],
@@ -107,21 +107,23 @@ impl Pbac {
         };
 
         let (grant, cacheable) =
-            query::granting_role(actor, &permission.id, target, contexts, &self.config).await?;
+            query::granting_role(identity, actor, &permission, target, contexts, &self.config)
+                .await?;
         if let Some(grant) = &grant {
-            let role = &grant.item;
+            let role = &grant.item.role;
             let context = role.context.as_ref();
-            trace.add(
-                "role_permission_grant",
-                json!({
-                    "role_id": role.id,
-                    "role": role.name,
-                    "context_type": context.map(Context::morph),
-                    "context_id": context.map(Context::id),
-                    "holder_type": grant.holder.morph,
-                    "holder_id": grant.holder.key,
-                }),
-            );
+            let mut detail = json!({
+                "role_id": role.id,
+                "role": role.name,
+                "context_type": context.map(Context::morph),
+                "context_id": context.map(Context::id),
+                "holder_type": grant.holder.morph,
+                "holder_id": grant.holder.key,
+            });
+            if let Some(condition) = &grant.item.condition {
+                detail["condition"] = json!(condition);
+            }
+            trace.add("role_permission_grant", detail);
         }
         trace.add(
             "role_permission_query",
