@@ -67,19 +67,18 @@ enum Change {
 /// The one place the flags name. A place is never inferred: a forgotten flag must not silently
 /// pick a global role.
 fn place(arguments: &RoleArguments) -> Result<Place, PbacError> {
-    fn given(value: Option<&String>) -> Option<&str> {
-        value.map(String::as_str).filter(|value| !value.is_empty())
-    }
     match (
         arguments.global,
-        given(arguments.context_type.as_ref()),
-        given(arguments.context_id.as_ref()),
+        arguments.context_type.as_deref(),
+        arguments.context_id.as_deref(),
     ) {
         (true, None, None) => Ok(Place::Global),
         (true, ..) => Err(PbacError::InvalidPlace(
             "Pass either --global or --context-type=<type> --context-id=<id>, not both.",
         )),
-        (false, Some(morph), Some(id)) => Ok(Place::Context(Context::new(morph, id))),
+        (false, Some(morph), Some(id)) if !morph.is_empty() && !id.is_empty() => {
+            Ok(Place::Context(Context::new(morph, id)))
+        }
         (false, None, None) => Err(PbacError::InvalidPlace(
             "A place is required: pass --global for a global role, or --context-type=<type> \
              --context-id=<id> for a role of that context.",

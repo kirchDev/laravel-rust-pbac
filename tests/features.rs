@@ -168,6 +168,8 @@ async fn commands_refuse_a_place_that_is_missing_half_or_contradictory(
         ("--context-type=organisation", "need each other"),
         ("--context-id=1", "need each other"),
         ("--context-type= --context-id=1", "need each other"),
+        ("--global --context-type=", "not both"),
+        ("--global --context-id=", "not both"),
         (
             "--global --context-type=organisation --context-id=1",
             "not both",
