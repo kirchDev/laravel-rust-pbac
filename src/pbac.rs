@@ -57,7 +57,8 @@ impl Pbac {
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
     /// Inside [`cached`](crate::cached) — every request, through the provider's middleware — a
-    /// repeated check is answered from memory, except inside a database transaction.
+    /// repeated check is answered from memory unless it matched inherited assignments or runs
+    /// inside a database transaction.
     ///
     /// # Errors
     ///
@@ -75,10 +76,12 @@ impl Pbac {
             return Ok(decision);
         }
 
-        let decision = self
+        let (decision, cacheable) = self
             .decide(&actor, ability, target.as_ref(), &contexts)
             .await?;
-        cache::remember_decision(key, decision.as_ref()).await;
+        if cacheable {
+            cache::remember_decision(key, decision.as_ref()).await;
+        }
         if let Some(decision) = &decision {
             self.log(&actor, ability, decision);
         }
@@ -91,18 +94,22 @@ impl Pbac {
         ability: &str,
         target: Option<&Target>,
         contexts: &[Context],
-    ) -> laravel::Result<Option<Decision>> {
+    ) -> laravel::Result<(Option<Decision>, bool)> {
         let mut trace = DecisionTrace::new(self.redact_traces);
 
         let Some(permission) = Permission::find_by_name(ability).await? else {
             trace.add("permission_not_managed", json!({ "ability": ability }));
-            return Ok((!self.config.manage_existing_permissions_only)
-                .then(|| Decision::deny("pbac.permission_not_found", trace)));
+            return Ok((
+                (!self.config.manage_existing_permissions_only)
+                    .then(|| Decision::deny("pbac.permission_not_found", trace)),
+                true,
+            ));
         };
 
-        let grant =
+        let (grant, cacheable) =
             query::granting_role(actor, &permission.id, target, contexts, &self.config).await?;
-        if let Some(role) = &grant {
+        if let Some(grant) = &grant {
+            let role = &grant.item;
             let context = role.context.as_ref();
             trace.add(
                 "role_permission_grant",
@@ -111,6 +118,8 @@ impl Pbac {
                     "role": role.name,
                     "context_type": context.map(Context::morph),
                     "context_id": context.map(Context::id),
+                    "holder_type": grant.holder.morph,
+                    "holder_id": grant.holder.key,
                 }),
             );
         }
@@ -119,13 +128,14 @@ impl Pbac {
             json!({ "allowed": grant.is_some(), "targeted": target.is_some() }),
         );
 
-        Ok(Some(if grant.is_some() {
+        let decision = if grant.is_some() {
             trace.add("role_permission_allowed", json!({}));
             Decision::allow("pbac.role_permission_allowed", trace)
         } else {
             trace.add("no_matching_role_permission", json!({}));
             Decision::deny("pbac.no_matching_role_permission", trace)
-        }))
+        };
+        Ok((Some(decision), cacheable))
     }
 
     fn log(&self, actor: &Target, ability: &str, decision: &Decision) {

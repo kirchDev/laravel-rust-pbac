@@ -1,15 +1,49 @@
+use std::collections::HashSet;
 use std::future::Future;
 
-use laravel::db::{self, Condition, Values, col};
+use laravel::db::{self, AnyTransaction, Condition, Values, col, sqlx::AssertSqlSafe};
 use laravel::model::Model;
+use sha2::{Digest, Sha256};
 
 use crate::cache;
 use crate::config::PbacConfig;
 use crate::context::{Context, Place, effective};
 use crate::error::PbacError;
+use crate::key::Key;
+use crate::migration::{mysql, placeholder, quote};
 use crate::models::{Role, RoleRef, in_context, settings};
 use crate::query;
 use crate::target::Target;
+
+/// A direct assignment, optionally inherited only by members with a role of the holder.
+///
+/// A name, key or [`Role`] used by itself is an unrestricted assignment.
+#[derive(Clone, Debug)]
+pub struct RoleAssignment {
+    role: RoleRef,
+    limit: Option<RoleRef>,
+}
+
+impl<T: Into<RoleRef>> From<T> for RoleAssignment {
+    fn from(role: T) -> Self {
+        Self {
+            role: role.into(),
+            limit: None,
+        }
+    }
+}
+
+impl RoleAssignment {
+    /// Assign a role to the holder and allow inheritance by members with `member_role`.
+    ///
+    /// The member role must belong to the holder. A global role cannot have a limit.
+    pub fn only_for(role: impl Into<RoleRef>, member_role: impl Into<RoleRef>) -> Self {
+        Self {
+            role: role.into(),
+            limit: Some(member_role.into()),
+        }
+    }
+}
 
 /// Role assignment for any model. Every `#[model]` gets it through a blanket implementation:
 /// `use laravel_pbac::HasRoles;`, then `user.assign_role("editor", Place::Global)`.
@@ -18,19 +52,19 @@ use crate::target::Target;
 /// The role — a name, a key or a [`Role`] — is looked up there, so a role that belongs elsewhere
 /// fails the call and nothing changes.
 pub trait HasRoles: Model {
-    /// Give the model `role`. Assigning a role it already has does nothing.
+    /// Give the model `role`. Assigning the same role and limit again does nothing.
     fn assign_role(
         &self,
-        role: impl Into<RoleRef>,
+        role: impl Into<RoleAssignment>,
         place: impl Into<Place>,
     ) -> impl Future<Output = laravel::Result<()>> + Send {
         assign(Target::of(self), role.into(), place.into())
     }
 
-    /// Take `role` away from the model.
+    /// Remove all assignments of `role`, or just its matching assignment when a limit is supplied.
     fn remove_role(
         &self,
-        role: impl Into<RoleRef>,
+        role: impl Into<RoleAssignment>,
         place: impl Into<Place>,
     ) -> impl Future<Output = laravel::Result<()>> + Send {
         remove(Target::of(self), role.into(), place.into())
@@ -47,13 +81,13 @@ pub trait HasRoles: Model {
     }
 
     /// Make `roles` the roles the model has in `place`, leaving the roles it has elsewhere
-    /// untouched. An empty list takes away every role it has there.
+    /// untouched. The list replaces any limits on the existing assignments too.
     ///
     /// The change is all or nothing: a role the place doesn't have, or a failed write, leaves
     /// the model's roles as they were.
     fn sync_roles(
         &self,
-        roles: impl IntoIterator<Item = impl Into<RoleRef>>,
+        roles: impl IntoIterator<Item = impl Into<RoleAssignment>>,
         place: impl Into<Place>,
     ) -> impl Future<Output = laravel::Result<()>> + Send {
         let roles = roles.into_iter().map(Into::into).collect();
@@ -80,42 +114,116 @@ fn held_by(actor: &Target, config: &PbacConfig) -> Condition {
         & col(config.columns.model_morph_key.as_str()).eq(actor.key())
 }
 
-fn assignment(actor: &Target, role: &Role, config: &PbacConfig) -> Values {
+#[derive(PartialEq, Eq, Hash)]
+struct Assignment {
+    role: Key,
+    limit: Option<Key>,
+}
+
+async fn resolve_assignment(
+    actor: &Target,
+    assignment: &RoleAssignment,
+    context: Option<&Context>,
+    config: &PbacConfig,
+) -> laravel::Result<Assignment> {
+    let role = Role::resolve_in(&assignment.role, context, config)
+        .await?
+        .id;
+    let limit = match &assignment.limit {
+        Some(limit) => {
+            if context.is_none() {
+                return Err(PbacError::GlobalRoleLimit.into());
+            }
+            if matches!(limit, RoleRef::Name(name) if name.is_empty()) {
+                return Err(PbacError::EmptyRoleLimit.into());
+            }
+            let holder = Context::new(actor.morph(), actor.id());
+            Some(Role::resolve_in(limit, Some(&holder), config).await?.id)
+        }
+        None => None,
+    };
+    Ok(Assignment { role, limit })
+}
+
+fn assignment_values(actor: &Target, assignment: &Assignment, config: &PbacConfig) -> Values {
     Values::new()
         .set(
             &config.columns.role_pivot_key,
-            role.id.bind(config.keys.primary),
+            assignment.role.bind(config.keys.primary),
         )
         .set("model_type", actor.morph().to_owned())
         .set(&config.columns.model_morph_key, actor.key())
+        .set(
+            "only_for_role_id",
+            Key::bind_option(assignment.limit.as_ref(), config.keys.primary),
+        )
 }
 
-fn assignment_condition(actor: &Target, role: &Role, config: &PbacConfig) -> Condition {
-    col(config.columns.role_pivot_key.as_str()).eq(role.id.bind(config.keys.primary))
+fn assignment_condition(actor: &Target, role: &Key, config: &PbacConfig) -> Condition {
+    col(config.columns.role_pivot_key.as_str()).eq(role.bind(config.keys.primary))
         & held_by(actor, config)
 }
 
-pub(crate) async fn assign(actor: Target, role: RoleRef, place: Place) -> laravel::Result<()> {
+pub(crate) async fn assign(
+    actor: Target,
+    role: RoleAssignment,
+    place: Place,
+) -> laravel::Result<()> {
     let config = settings();
     let context = place.resolve()?;
-    let role = Role::resolve_in(&role, context.as_ref(), &config).await?;
-    db::table(config.tables.model_has_roles.as_str())
-        .insert_or_ignore(assignment(&actor, &role, &config))
-        .await?;
+    let changed = db::transaction(async |tx| {
+        lock_holder(tx, &actor, &config).await?;
+        let assignment = resolve_assignment(&actor, &role, context.as_ref(), &config).await?;
+        let limit = match &assignment.limit {
+            Some(limit) => col("only_for_role_id").eq(limit.bind(config.keys.primary)),
+            None => col("only_for_role_id").is_null(),
+        };
+        let table = db::table(config.tables.model_has_roles.as_str());
+        let existing = table
+            .clone()
+            .filter(assignment_condition(&actor, &assignment.role, &config) & limit);
+        // MySQL's consistent read can predate our lock in an outer repeatable-read transaction.
+        let existing = if mysql(tx.driver()) {
+            existing.lock_for_update()
+        } else {
+            existing
+        };
+        if !existing.exists().await? {
+            table
+                .insert(assignment_values(&actor, &assignment, &config))
+                .await?;
+        }
+        Ok(())
+    })
+    .await;
     cache::forget_cached();
-    Ok(())
+    changed
 }
 
-pub(crate) async fn remove(actor: Target, role: RoleRef, place: Place) -> laravel::Result<()> {
+pub(crate) async fn remove(
+    actor: Target,
+    role: RoleAssignment,
+    place: Place,
+) -> laravel::Result<()> {
     let config = settings();
     let context = place.resolve()?;
-    let role = Role::resolve_in(&role, context.as_ref(), &config).await?;
-    db::table(config.tables.model_has_roles.as_str())
-        .filter(assignment_condition(&actor, &role, &config))
-        .delete()
-        .await?;
+    let changed = db::transaction(async |tx| {
+        lock_holder(tx, &actor, &config).await?;
+        let assignment = resolve_assignment(&actor, &role, context.as_ref(), &config).await?;
+        db::table(config.tables.model_has_roles.as_str())
+            .filter(assignment_condition(&actor, &assignment.role, &config))
+            .filter(
+                assignment
+                    .limit
+                    .map(|limit| col("only_for_role_id").eq(limit.bind(config.keys.primary))),
+            )
+            .delete()
+            .await?;
+        Ok(())
+    })
+    .await;
     cache::forget_cached();
-    Ok(())
+    changed
 }
 
 async fn has(actor: Target, role: RoleRef, place: Place) -> laravel::Result<bool> {
@@ -128,32 +236,60 @@ async fn has(actor: Target, role: RoleRef, place: Place) -> laravel::Result<bool
         Err(error) if error.is::<PbacError>() => return Ok(false),
         Err(error) => return Err(error),
     };
-    db::table(config.tables.model_has_roles.as_str())
-        .filter(assignment_condition(&actor, &role, &config))
-        .exists()
-        .await
+    query::has_role(&actor, &role, &config).await
 }
 
-async fn sync(actor: Target, roles: Vec<RoleRef>, place: Place) -> laravel::Result<()> {
+async fn sync(actor: Target, roles: Vec<RoleAssignment>, place: Place) -> laravel::Result<()> {
     let config = settings();
     let context = place.resolve()?;
-    let changed =
-        db::transaction(async |_| replace(&actor, &roles, context.as_ref(), &config).await).await;
-    // A failed change may still have been seen by a check inside it.
+    let changed = db::transaction(async |tx| {
+        lock_holder(tx, &actor, &config).await?;
+        replace(&actor, &roles, context.as_ref(), &config).await
+    })
+    .await;
     cache::forget_cached();
     changed
+}
+
+async fn lock_holder(
+    tx: &mut AnyTransaction<'_>,
+    holder: &Target,
+    config: &PbacConfig,
+) -> laravel::Result<()> {
+    let mut digest = Sha256::new();
+    digest.update(holder.morph());
+    digest.update([0]);
+    digest.update(holder.id());
+    let lock = hex::encode(digest.finalize());
+
+    // Updating even an existing lock row serializes all changes to the holder's assignments.
+    let driver = tx.driver();
+    let table = quote(driver, &config.tables.assignment_locks);
+    let parameter = placeholder(driver, 1);
+    let conflict = if mysql(driver) {
+        "ON DUPLICATE KEY UPDATE holder = holder"
+    } else {
+        "ON CONFLICT (holder) DO UPDATE SET holder = excluded.holder"
+    };
+    tx.query(AssertSqlSafe(format!(
+        "INSERT INTO {table} (holder) VALUES ({parameter}) {conflict}"
+    )))
+    .bind(lock)
+    .statement()
+    .await?;
+    Ok(())
 }
 
 /// Make `roles` the roles `actor` has among the roles of `context`. Runs inside a transaction.
 async fn replace(
     actor: &Target,
-    roles: &[RoleRef],
+    roles: &[RoleAssignment],
     context: Option<&Context>,
     config: &PbacConfig,
 ) -> laravel::Result<()> {
-    let mut wanted = Vec::with_capacity(roles.len());
+    let mut wanted = HashSet::with_capacity(roles.len());
     for role in roles {
-        wanted.push(Role::resolve_in(role, context, config).await?);
+        wanted.insert(resolve_assignment(actor, role, context, config).await?);
     }
 
     let of_place = db::table(config.tables.roles.as_str())
@@ -166,7 +302,7 @@ async fn replace(
         .await?;
     for role in &wanted {
         db::table(config.tables.model_has_roles.as_str())
-            .insert_or_ignore(assignment(actor, role, config))
+            .insert(assignment_values(actor, role, config))
             .await?;
     }
     Ok(())

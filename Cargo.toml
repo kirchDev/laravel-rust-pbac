@@ -25,12 +25,14 @@ include = [
 name = "laravel_pbac"
 
 [dependencies]
+hex = "0.4"
 # `database` for the migrations; the application's own laravel-rust dependency picks the driver.
 laravel-rust = { version = "0.1.2", default-features = false, features = [
   "database"
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 thiserror = "2.0.21"
 tokio = { version = "1", features = ["rt"] }
 tracing = "0.1.44"
