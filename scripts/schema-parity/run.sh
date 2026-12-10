@@ -19,14 +19,15 @@ repository=${PBAC_REPOSITORY:-https://github.com/kirchDev/laravel-pbac}
 rust_image=${PBAC_RUST_IMAGE:-rust:1.100}
 php_image=pbac-schema-parity-php
 id=pbac-parity-$$
-mkdir -p "$results/sqlite"
+mkdir -p "$results"
 results=$(cd "$results" && pwd)
+sqlite=$(mktemp -d "${TMPDIR:-/tmp}/pbac-schema-parity.XXXXXX")
 
 cleanup() {
   docker rm -f "$id-postgres" "$id-mysql" "$id-mariadb" >/dev/null 2>&1 || true
   docker network rm "$id" >/dev/null 2>&1 || true
   docker volume rm "$id-php" "$id-target" >/dev/null 2>&1 || true
-  docker run --rm -v "$results:/results" "$php_image" rm -rf /results/sqlite >/dev/null 2>&1 || true
+  rm -rf -- "$sqlite"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -60,7 +61,7 @@ until docker exec "$id-mariadb" mariadb -uroot -ppbac -e 'SELECT 1' >/dev/null 2
 # database <engine> <name>: an empty database of that name.
 database() {
   case $1 in
-    sqlite) docker run --rm -v "$results/sqlite:/sqlite" "$php_image" touch "/sqlite/$2.sqlite" ;;
+    sqlite) docker run --rm -v "$sqlite:/sqlite" "$php_image" touch "/sqlite/$2.sqlite" ;;
     postgres) docker exec "$id-postgres" psql -q -U pbac -c "CREATE DATABASE $2" ;;
     mysql) docker exec "$id-mysql" mysql -uroot -ppbac -e "CREATE DATABASE $2" 2>/dev/null ;;
     mariadb) docker exec "$id-mariadb" mariadb -uroot -ppbac -e "CREATE DATABASE $2" ;;
@@ -76,7 +77,7 @@ php() {
     mariadb) connection=mariadb host=$id-mariadb user=root database=$2 ;;
   esac
   docker run --rm --network "$id" -v "$id-php:/php" -v "$here:/scripts:ro" \
-    -v "$results/sqlite:/sqlite" -e DB_CONNECTION="$connection" -e DB_HOST="$host" \
+    -v "$sqlite:/sqlite" -e DB_CONNECTION="$connection" -e DB_HOST="$host" \
     -e DB_DATABASE="$database" -e DB_USERNAME="$user" -e DB_PASSWORD=pbac \
     -e PBAC_PARITY_SETTINGS="$3" -e PBAC_NEW=/php/new -e PBAC_OLD=/php/old \
     "$php_image" php "/scripts/$4" ${5-}
@@ -91,7 +92,7 @@ rust() {
     mariadb) url="mariadb://root:pbac@$id-mariadb/$2" ;;
   esac
   docker run --rm --network "$id" -v "$root:/src:ro" -v "$id-target:/target" \
-    -v pbac-schema-parity-cargo:/usr/local/cargo/registry:ro -v "$results/sqlite:/sqlite" \
+    -v pbac-schema-parity-cargo:/usr/local/cargo/registry:ro -v "$sqlite:/sqlite" \
     -e CARGO_TARGET_DIR=/target -e PBAC_PARITY_URL="$url" -e PBAC_PARITY_SETTINGS="$3" \
     ${4:+-e PBAC_PARITY_ORGANISATION_MORPH="$4"} -w /src "$rust_image" \
     cargo test -q --offline --locked --test parity \
