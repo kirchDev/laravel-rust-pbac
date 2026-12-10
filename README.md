@@ -247,6 +247,14 @@ The same role can have several assignments with different limits, alongside an u
 
 Role changes for the same holder serialize through `pbac_assignment_locks` in the transaction that changes the assignments. The package returns database conflicts to the caller. A caller that retries a conflict must retry its whole outer transaction.
 
+### Clean up access after deletion
+
+Register model types in `holder_models` for automatic cleanup, including models that only hold roles directly or serve as contexts. A registered model's `delete` or `destroy` removes its assignments and assignment lock, along with roles and policy entries that belong to it. A soft delete keeps the data for restoration. Keep soft-deleted contexts out of the active contexts.
+
+After a query delete, quiet delete or deletion by another service, call `pbac.cleanup_model("team", team.id).await?` with the model's morph type and key. Finish writes for the old identity before the final cleanup and before reusing its key.
+
+For atomic deletion and cleanup, run both in a transaction on PBAC's default database connection. A cleanup error propagates to the caller. If the model was already deleted outside a transaction, retry cleanup before reusing the key.
+
 <details>
 <summary>Coming from organisations (0.1)</summary>
 

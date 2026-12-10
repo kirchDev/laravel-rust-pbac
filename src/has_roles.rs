@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 
-use laravel::db::{self, AnyTransaction, Condition, Values, col, sqlx::AssertSqlSafe};
+use laravel::db::{self, AnyTransaction, Condition, Expr, Values, col, sqlx::AssertSqlSafe};
 use laravel::model::Model;
 use sha2::{Digest, Sha256};
 
@@ -172,7 +172,7 @@ pub(crate) async fn assign(
     let config = settings();
     let context = place.resolve()?;
     let changed = db::transaction(async |tx| {
-        lock_holder(tx, &actor, &config).await?;
+        lock_holder(tx, actor.morph(), actor.id(), &config).await?;
         let assignment = resolve_assignment(&actor, &role, context.as_ref(), &config).await?;
         let limit = match &assignment.limit {
             Some(limit) => col("only_for_role_id").eq(limit.bind(config.keys.primary)),
@@ -208,7 +208,7 @@ pub(crate) async fn remove(
     let config = settings();
     let context = place.resolve()?;
     let changed = db::transaction(async |tx| {
-        lock_holder(tx, &actor, &config).await?;
+        lock_holder(tx, actor.morph(), actor.id(), &config).await?;
         let assignment = resolve_assignment(&actor, &role, context.as_ref(), &config).await?;
         db::table(config.tables.model_has_roles.as_str())
             .filter(assignment_condition(&actor, &assignment.role, &config))
@@ -243,7 +243,7 @@ async fn sync(actor: Target, roles: Vec<RoleAssignment>, place: Place) -> larave
     let config = settings();
     let context = place.resolve()?;
     let changed = db::transaction(async |tx| {
-        lock_holder(tx, &actor, &config).await?;
+        lock_holder(tx, actor.morph(), actor.id(), &config).await?;
         replace(&actor, &roles, context.as_ref(), &config).await
     })
     .await;
@@ -253,13 +253,14 @@ async fn sync(actor: Target, roles: Vec<RoleAssignment>, place: Place) -> larave
 
 async fn lock_holder(
     tx: &mut AnyTransaction<'_>,
-    holder: &Target,
+    morph: &str,
+    id: &str,
     config: &PbacConfig,
-) -> laravel::Result<()> {
+) -> laravel::Result<String> {
     let mut digest = Sha256::new();
-    digest.update(holder.morph());
+    digest.update(morph);
     digest.update([0]);
-    digest.update(holder.id());
+    digest.update(id);
     let lock = hex::encode(digest.finalize());
 
     // Updating even an existing lock row serializes all changes to the holder's assignments.
@@ -274,10 +275,10 @@ async fn lock_holder(
     tx.query(AssertSqlSafe(format!(
         "INSERT INTO {table} (holder) VALUES ({parameter}) {conflict}"
     )))
-    .bind(lock)
+    .bind(lock.as_str())
     .statement()
     .await?;
-    Ok(())
+    Ok(lock)
 }
 
 /// Make `roles` the roles `actor` has among the roles of `context`. Runs inside a transaction.
@@ -310,4 +311,38 @@ async fn replace(
 
 pub(crate) async fn roles(actor: Target) -> laravel::Result<Vec<Role>> {
     query::actor_role_list(&actor, &settings()).await
+}
+
+pub(crate) async fn cleanup_model(identity: &Context, config: &PbacConfig) -> laravel::Result<()> {
+    db::transaction(async |tx| {
+        let lock = lock_holder(tx, identity.morph(), identity.id(), config).await?;
+        let driver = tx.driver();
+        let key = quote(driver, &config.columns.model_morph_key);
+        // A context can have a different key type from the assignment column.
+        let key = if mysql(driver) {
+            format!("CAST(CAST({key} AS CHAR CHARACTER SET utf8mb4) AS BINARY)")
+        } else {
+            format!("CAST({key} AS TEXT)")
+        };
+        let tables = &config.tables;
+        db::table(tables.model_has_roles.as_str())
+            .filter(col("model_type").eq(identity.morph()))
+            .filter(Expr::from(db::raw!(AssertSqlSafe(key))).eq(identity.id()))
+            .delete()
+            .await?;
+        for table in [&tables.roles, &tables.policies] {
+            db::table(table.as_str())
+                .filter(in_context(table, Some(identity)))
+                .delete()
+                .await?;
+        }
+        db::table(tables.assignment_locks.as_str())
+            .filter(col("holder").eq(lock))
+            .delete()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    cache::forget_cached();
+    Ok(())
 }
