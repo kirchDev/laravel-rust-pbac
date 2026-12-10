@@ -56,8 +56,8 @@ impl Pbac {
     /// [`manage_existing_permissions_only`](PbacConfig::manage_existing_permissions_only) is on:
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
-    /// Inside [`cached`](crate::cached), repeated checks use the request cache when every
-    /// eligible grant is unconditional and the check runs outside a database transaction.
+    /// Inside [`cached`](crate::cached), repeated checks can reuse decisions based only on
+    /// direct assignments and unconditional grants outside a database transaction.
     ///
     /// # Errors
     ///
@@ -99,34 +99,38 @@ impl Pbac {
 
         let Some(permission) = Permission::find_by_name(ability).await? else {
             trace.add("permission_not_managed", json!({ "ability": ability }));
-            let decision = (!self.config.manage_existing_permissions_only)
-                .then(|| Decision::deny("pbac.permission_not_found", trace));
-            return Ok((decision, true));
+            return Ok((
+                (!self.config.manage_existing_permissions_only)
+                    .then(|| Decision::deny("pbac.permission_not_found", trace)),
+                true,
+            ));
         };
 
         let (grant, cacheable) =
             query::granting_role(identity, actor, &permission, target, contexts, &self.config)
                 .await?;
         if let Some(grant) = &grant {
-            let role = &grant.role;
+            let role = &grant.item.role;
             let context = role.context.as_ref();
             let mut detail = json!({
                 "role_id": role.id,
                 "role": role.name,
                 "context_type": context.map(Context::morph),
                 "context_id": context.map(Context::id),
+                "holder_type": grant.holder.morph,
+                "holder_id": grant.holder.key,
             });
-            if let Some(condition) = &grant.condition {
+            if let Some(condition) = &grant.item.condition {
                 detail["condition"] = json!(condition);
             }
             trace.add("role_permission_grant", detail);
         }
-        let allowed = grant.is_some();
         trace.add(
             "role_permission_query",
-            json!({ "allowed": allowed, "targeted": target.is_some() }),
+            json!({ "allowed": grant.is_some(), "targeted": target.is_some() }),
         );
-        let decision = if allowed {
+
+        let decision = if grant.is_some() {
             trace.add("role_permission_allowed", json!({}));
             Decision::allow("pbac.role_permission_allowed", trace)
         } else {

@@ -116,7 +116,7 @@ async fn traces_record_each_step(app: Application) -> laravel::Result<()> {
         .expect("managed");
     assert_eq!(
         allowed.trace().formatted(),
-        "role_permission_grant(role_id=1, role=\"editor\", context_type=null, context_id=null) → \
+        "role_permission_grant(role_id=1, role=\"editor\", context_type=null, context_id=null, holder_type=\"user\", holder_id=1) → \
          role_permission_query(allowed=true, targeted=false) → role_permission_allowed"
     );
 
@@ -155,12 +155,12 @@ async fn the_trace_names_the_first_role_that_grants_access(
     };
     assert_eq!(
         with_contexts([&acme], granted_by()).await?,
-        "role_permission_grant(role_id=1, role=\"admin\", context_type=\"organisation\", context_id=\"1\")",
+        "role_permission_grant(role_id=1, role=\"admin\", context_type=\"organisation\", context_id=\"1\", holder_type=\"user\", holder_id=1)",
         "of the roles that grant access, the one with the lowest key is named"
     );
     assert_eq!(
         granted_by().await?,
-        "role_permission_grant(role_id=2, role=\"editor\", context_type=null, context_id=null)"
+        "role_permission_grant(role_id=2, role=\"editor\", context_type=null, context_id=null, holder_type=\"user\", holder_id=1)"
     );
     Ok(())
 }

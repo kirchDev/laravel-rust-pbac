@@ -74,6 +74,48 @@ async fn conditions_see_the_models_and_all_active_contexts_on_each_check(
     .await
 }
 
+#[laravel::test(app = common::with_inherited_permission_conditions)]
+async fn an_inherited_grant_checks_its_condition_against_the_current_record(
+    app: Application,
+) -> laravel::Result<()> {
+    let (author, other, mut post, _) = common::fixtures().await?;
+    let (holder, project, team) = common::contexts().await?;
+    let member = Role::find_or_create("member", Place::of(&holder)).await?;
+    let editor = Role::find_or_create("editor", Place::of(&project)).await?;
+    let ability = "posts.update";
+    editor
+        .give_permission_to_with_condition(ability, None, "owns-post")
+        .await?;
+    author.assign_role(&member, Place::of(&holder)).await?;
+    holder.assign_role(&editor, Place::of(&project)).await?;
+
+    let pbac = app.resolve::<Pbac>().await;
+    cached(with_contexts(
+        [ActiveContext::of(&project), ActiveContext::of(&team)],
+        async {
+            post.user_id = other.id;
+            assert!(
+                !pbac
+                    .allows(&author, ability, Some(Target::of(&post)))
+                    .await?
+            );
+
+            post.user_id = author.id;
+            let decision = pbac
+                .inspect(&author, ability, Some(Target::of(&post)))
+                .await?
+                .expect("managed permission");
+            assert!(decision.allowed());
+            let grant = &decision.trace().visible()[0];
+            assert_eq!(grant.context["condition"], "owns-post");
+            assert_eq!(grant.context["holder_id"], holder.id);
+            assert!(author.permission_names().await?.is_empty());
+            Ok(())
+        },
+    ))
+    .await
+}
+
 #[laravel::test(app = common::with_permission_conditions)]
 async fn a_grant_keeps_its_condition_until_it_is_revoked(_: Application) -> laravel::Result<()> {
     let (_, _, post, _) = common::fixtures().await?;

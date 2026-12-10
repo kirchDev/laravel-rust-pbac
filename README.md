@@ -184,6 +184,38 @@ user.sync_roles(Vec::<RoleRef>::new(), Place::Global).await?;             // cle
 
 </details>
 
+### Inherit roles through a team
+
+Register each model type that can pass roles on. Use its soft-delete column, or pass `None` if every existing row is live.
+
+```rust
+Application::configure().with_config(|config, _| {
+    let pbac = config.section_mut::<laravel_pbac::PbacConfig>();
+    pbac.holder_models.register::<Team>(Some("deleted_at"));
+});
+```
+
+A member directly holds a role that belongs to the team. An assignment can reach all members or just those with a particular team role.
+
+```rust
+use laravel_pbac::{HasRoles, Place, Role, RoleAssignment, with_contexts};
+
+let lead = Role::find_or_create("lead", Place::of(&team)).await?;
+user.assign_role(&lead, Place::of(&team)).await?;
+
+let viewer = Role::find_or_create("viewer", Place::of(&project)).await?;
+viewer.give_permission_to("projects.view", None).await?;
+team.assign_role(RoleAssignment::only_for(&viewer, &lead), Place::of(&project)).await?;
+
+assert!(with_contexts([&project], pbac.allows(&user, "projects.view", None)).await?);
+```
+
+Only the project needs to be active for the permission check. Global roles stay with their direct holders, and inheritance stops after one hop. Unregistered, missing and soft-deleted holders pass on no roles. `has_role` and `permission_names` include inherited roles, while `roles()` reports direct assignments.
+
+The same role can have several assignments with different limits, alongside an unrestricted assignment. A limit affects inheritance and the team still holds the role directly. `remove_role` takes a `RoleAssignment::only_for` to remove that one assignment, or a plain role to remove every assignment of it in the named place. `sync_roles` replaces the assignments and their limits in one place. A global role cannot have a limit.
+
+Role changes for the same holder serialize through `pbac_assignment_locks` in the transaction that changes the assignments. The package returns database conflicts to the caller. A caller that retries a conflict must retry its whole outer transaction.
+
 <details>
 <summary>Coming from organisations (0.1)</summary>
 
@@ -227,13 +259,14 @@ cargo run -- pbac:role:revoke 1 superadmin --global
 | `--context-type` | Morph type of the model the role belongs to, such as `organisation`. Needs `--context-id`.     |
 | `--context-id`   | Key of the model the role belongs to. Needs `--context-type`.                                  |
 | `--type`         | Morph type of the model that holds the role. Defaults to `PbacConfig::default_morph` (`user`). |
+| `--only-for-role` | Limit inheritance to members with this role of the holder. Supply a non-empty role name.      |
 
 </details>
 
 > [!IMPORTANT]
 > **The place is never inferred.** Every call names one: `--global`, or both `--context-type` and `--context-id`. A missing, half or contradictory choice is rejected before anything changes. The command doesn't load the context's record; it looks the role up by the pair as typed.
 
-Both commands print the model's resulting roles, which is the verification a bootstrap call needs.
+Both commands print the model's resulting direct roles.
 
 ## 🔍 Decision trace
 
@@ -243,10 +276,10 @@ Every decision carries its reason code and the steps that led to it:
 let decision = pbac.inspect(&user, "posts.update", None).await?.expect("managed");
 
 decision.reason();               // "pbac.role_permission_allowed" | "pbac.no_matching_role_permission" | …
-decision.trace().formatted();    // "role_permission_grant(role_id=1, role=\"editor\", context_type=null, context_id=null) → role_permission_query(allowed=true, targeted=false) → role_permission_allowed"
+decision.trace().formatted();    // "role_permission_grant(role_id=1, role=\"editor\", context_type=null, context_id=null, holder_type=\"user\", holder_id=1) → role_permission_query(allowed=true, targeted=false) → role_permission_allowed"
 ```
 
-The `role_permission_grant` step names the role that granted access — of several, the one with the lowest key — and the context it belongs to, both `null` for a global role. Production redacts the trace context (step names stay). `PBAC_TRACE_REDACT=true|false` forces it either way.
+The `role_permission_grant` step names the granting role with the lowest key, its context and the holder that supplied it. The holder is the actor for a direct grant. The context fields are `null` for global roles. Production redacts the trace context and keeps the step names. `PBAC_TRACE_REDACT=true|false` sets redaction explicitly.
 
 <details>
 <summary>Structured logging of decisions</summary>
@@ -261,11 +294,11 @@ The provider's middleware gives every HTTP request its own cache for decisions a
 
 ```rust
 laravel_pbac::cached(async {
-    // every repeated check in here is answered from memory
+    // Checks based only on direct assignments and unconditional grants can be cached.
 }).await;
 ```
 
-A decision is remembered for the actor, the ability, the target and the contexts that counted for the check, so a decision made in one context is never reused in another. Inside a database transaction nothing is read from the cache or written to it: what a transaction sees may still be rolled back.
+A decision is remembered for the actor, the ability, the target and the contexts that counted for the check. When a check matches an inherited assignment, the next check looks up the holder again, even if the previous check found it deleted. Eligible conditional grants also bypass the cache, so each check can use the current record. The cache is bypassed inside a database transaction because the transaction can roll back.
 
 Every write through the package — roles, permissions, grants, assignments — forgets the cache. A write that bypasses the package calls `laravel_pbac::forget_cached()`. To drop the middleware, remove it in your application's `with_middleware`: `middleware.remove::<laravel_pbac::cache_per_request>()`.
 
@@ -283,7 +316,7 @@ The provider checks the configured table and column names when the application b
 
 | When you delete…               | These rows go away automatically                                            |
 | :----------------------------- | :-------------------------------------------------------------------------- |
-| A role                         | All `role_has_permissions` rows for that role + all `model_has_roles` rows. |
+| A role                         | Its grants, its assignments and the assignments limited to it.           |
 | A permission                   | All `role_has_permissions` rows referencing it.                             |
 | A host model (e.g. a user) row | **Not** automatic. `model_has_roles` rows on the morph side are orphaned.   |
 
