@@ -182,7 +182,7 @@ pub async fn statement(sql: impl Into<String>) -> laravel::Result<()> {
     laravel::resolve::<DatabaseManager>()
         .await?
         .default_connection()?
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.into()))
+        .query(laravel::db::AssertSqlSafe(sql.into()))
         .statement()
         .await?;
     Ok(())
@@ -193,7 +193,7 @@ pub async fn column(sql: impl Into<String>) -> laravel::Result<Vec<String>> {
     let rows = laravel::resolve::<DatabaseManager>()
         .await?
         .default_connection()?
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.into()))
+        .query(laravel::db::AssertSqlSafe(sql.into()))
         .select()
         .await?;
     rows.iter().map(|row| row.try_get(0)).collect()

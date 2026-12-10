@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use laravel::db::{self, AnyConnection};
+use laravel::db::{self, Connection};
 use laravel::http::{Next, Request, Response, middleware};
 use tokio::sync::OnceCell;
 
@@ -14,7 +14,7 @@ use crate::models::Permission;
 use crate::policy_store::StoredPolicy;
 
 #[derive(Default)]
-struct Cache(Vec<(AnyConnection, ConnectionCache)>);
+struct Cache(Vec<(Connection, ConnectionCache)>);
 
 type EntryList = Arc<[StoredPolicy]>;
 type EntryCell = Arc<OnceCell<EntryList>>;
@@ -27,7 +27,7 @@ struct ConnectionCache {
 }
 
 impl Cache {
-    fn for_connection(&mut self, connection: &AnyConnection) -> &mut ConnectionCache {
+    fn for_connection(&mut self, connection: &Connection) -> &mut ConnectionCache {
         // Handles to one connection borrow the same configuration. A connection replaced under
         // the same name must not inherit the previous database's authorization data.
         let index = self
@@ -80,7 +80,7 @@ pub fn forget_cached() {
 }
 
 async fn with_cache<T>(
-    connection: &AnyConnection,
+    connection: &Connection,
     use_cache: impl FnOnce(&mut ConnectionCache) -> T,
 ) -> Option<T> {
     if CACHE.try_with(|_| ()).is_err() || in_transaction().await {
@@ -92,7 +92,7 @@ async fn with_cache<T>(
 }
 
 pub(crate) async fn permission(
-    connection: &AnyConnection,
+    connection: &Connection,
     table: &str,
     name: &str,
 ) -> Option<Option<Permission>> {
@@ -104,7 +104,7 @@ pub(crate) async fn permission(
 }
 
 pub(crate) async fn remember_permission(
-    connection: &AnyConnection,
+    connection: &Connection,
     table: &str,
     name: &str,
     permission: Option<&Permission>,
@@ -137,7 +137,7 @@ pub(crate) async fn remember_decision(key: String, decision: Option<&Decision>) 
 }
 
 pub(crate) async fn policy_entries(
-    connection: &AnyConnection,
+    connection: &Connection,
     config: &PbacConfig,
 ) -> Option<EntryCell> {
     with_cache(connection, |cache| {

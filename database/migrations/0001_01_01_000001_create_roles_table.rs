@@ -1,8 +1,8 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 use crate::migration::{config, create_with_timestamps, primary_key};
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = config();
     create_with_timestamps(tx, &config.tables.roles, |table| {
         primary_key(table, config.keys.primary);

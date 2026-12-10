@@ -10,6 +10,8 @@ use crate::console::{AssignRole, PolicyCommand, RevokeRole};
 use crate::error::PbacError;
 use crate::pbac::Pbac;
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 const LEGACY_ROLE_COLUMNS: [&str; 4] = ["id", "name", "created_at", "updated_at"];
 
 /// Registers the PBAC config, migrations, commands, the per-request cache and the [`Pbac`]
@@ -28,8 +30,7 @@ impl ServiceProvider for PbacServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.migrations()
-            .add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(migrations());
         app.commands()
             .add::<AssignRole>()
             .add::<RevokeRole>()

@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
-use laravel::db::{self, AnyRow, Builder, Condition, FromRow, col, sqlx::AssertSqlSafe};
+use laravel::db::{self, AssertSqlSafe, Builder, Condition, FromRow, Row, col};
 
 use crate::conditions::ConditionInput;
 use crate::config::PbacConfig;
@@ -109,7 +109,7 @@ pub(crate) struct Assignment<T> {
 }
 
 impl<T: FromRow> FromRow for Assignment<T> {
-    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
         Ok(Self {
             item: T::from_row(row)?,
             holder: Holder {
@@ -126,7 +126,7 @@ pub(crate) struct Grant {
 }
 
 impl FromRow for Grant {
-    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
         Ok(Self {
             role: Role::from_row(row)?,
             condition: row.try_get("condition")?,

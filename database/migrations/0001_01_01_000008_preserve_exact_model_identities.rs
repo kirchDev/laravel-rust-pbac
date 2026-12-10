@@ -1,4 +1,4 @@
-use laravel::db::{AnyTransaction, Driver};
+use laravel::db::{Transaction, Driver};
 
 use crate::error::PbacError;
 use crate::migration::{Exact, config, mysql, quote, rows, statement};
@@ -16,7 +16,7 @@ struct Change {
 
 /// Makes MySQL and MariaDB compare keys, morph types and contexts exactly: `User` and `user`, or
 /// `a` and `a `, are different models. PostgreSQL and SQLite compare text that way already.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let driver = tx.driver();
     if !mysql(driver) {
         return Ok(());
@@ -220,7 +220,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn convert(tx: &mut AnyTransaction<'_>, changes: &[Change], exact: Exact) -> laravel::Result<()> {
+async fn convert(tx: &mut Transaction<'_>, changes: &[Change], exact: Exact) -> laravel::Result<()> {
     let driver = tx.driver();
     for change in changes {
         let kind = match exact {

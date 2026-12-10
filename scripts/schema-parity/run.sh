@@ -98,8 +98,7 @@ rust() {
     -v pbac-schema-parity-cargo:/usr/local/cargo/registry:ro -v "$sqlite:/sqlite" \
     -e CARGO_TARGET_DIR=/target -e PBAC_PARITY_URL="$url" -e PBAC_PARITY_SETTINGS="$3" \
     ${4:+-e PBAC_PARITY_ORGANISATION_MORPH="$4"} -w /src "$rust_image" \
-    cargo test -q --offline --locked --test parity \
-    --features laravel-rust/database-postgres,laravel-rust/database-mysql >"$results/cargo.log" 2>&1 ||
+    cargo test -q --offline --locked --test parity >"$results/cargo.log" 2>&1 ||
     { cat "$results/cargo.log"; return 1; }
 }
 

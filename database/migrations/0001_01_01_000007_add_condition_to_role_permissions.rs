@@ -1,10 +1,10 @@
-use laravel::db::{AnyTransaction, Driver};
+use laravel::db::{Transaction, Driver};
 
 use crate::migration::{config, mysql, rows};
 
 const TARGET_PAIR_CHECK: &str = "role_has_permissions_target_pair_check";
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = config();
     let grants = config.tables.role_has_permissions.as_str();
     let driver = tx.driver();

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use laravel::db::{self, AnyConnection, AnyRow, Builder, Decode, FromRow, Values, col, values};
+use laravel::db::{self, Builder, Connection, Decode, FromRow, Row, Values, col, values};
 use laravel::str::{Ulid, Uuid};
 
 use crate::cache;
@@ -204,14 +204,14 @@ impl<'a> PolicyStore<'a> {
         }
     }
 
-    fn entry(&self, connection: &AnyConnection, id: &Key) -> Builder {
+    fn entry(&self, connection: &Connection, id: &Key) -> Builder {
         connection
             .table(self.config.tables.policies.as_str())
             .use_write_connection()
             .filter(col("id").eq(id.bind(self.config.keys.primary)))
     }
 
-    fn links(&self, connection: &AnyConnection, id: &Key) -> Builder {
+    fn links(&self, connection: &Connection, id: &Key) -> Builder {
         connection
             .table(self.config.tables.policy_has_permissions.as_str())
             .filter(col(self.config.policy_pivot_key()).eq(id.bind(self.config.keys.primary)))
@@ -236,7 +236,7 @@ struct LinkedPolicy {
 struct ContextText(String);
 
 impl Decode for ContextText {
-    fn decode(row: &AnyRow, index: usize) -> laravel::Result<Self> {
+    fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         match String::decode(row, index) {
             Ok(text) => Ok(Self(text)),
             Err(_) => Ok(Self(String::from_utf8(Vec::<u8>::decode(row, index)?)?)),
@@ -245,7 +245,7 @@ impl Decode for ContextText {
 }
 
 impl FromRow for PolicyEntry {
-    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
         let id: Key = row.try_get("id")?;
         let context = match (row.try_get("context_type")?, row.try_get("context_id")?) {
             (None, None) => None,
@@ -264,7 +264,7 @@ impl FromRow for PolicyEntry {
 }
 
 impl FromRow for LinkedPolicy {
-    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
         Ok(Self {
             entry: PolicyEntry::from_row(row)?,
             permission: row.try_get("permission_id")?,
@@ -274,7 +274,7 @@ impl FromRow for LinkedPolicy {
 
 /// A single statement reads the entries and links from the same database snapshot.
 pub(crate) async fn enabled_entries(
-    connection: &AnyConnection,
+    connection: &Connection,
     config: &PbacConfig,
 ) -> laravel::Result<Arc<[StoredPolicy]>> {
     if let Some(cache) = cache::policy_entries(connection, config).await {
@@ -287,7 +287,7 @@ pub(crate) async fn enabled_entries(
 }
 
 async fn load_entries(
-    connection: &AnyConnection,
+    connection: &Connection,
     config: &PbacConfig,
 ) -> laravel::Result<Arc<[StoredPolicy]>> {
     let rows = connection

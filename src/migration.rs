@@ -1,7 +1,7 @@
 //! Helpers the migrations in `database/migrations` share.
 
 use laravel::db::schema::{Blueprint, ColumnDefinition};
-use laravel::db::{AnyTransaction, Driver, Value};
+use laravel::db::{Driver, Transaction, Value};
 
 use crate::config::{KeyType, PbacConfig};
 use crate::error::PbacError;
@@ -18,11 +18,8 @@ pub(crate) fn primary_key(table: &mut Blueprint, kind: KeyType) {
         KeyType::Id => {
             table.id();
         }
-        KeyType::Uuid => {
-            table.uuid("id").primary();
-        }
-        KeyType::Ulid => {
-            table.ulid("id").primary();
+        KeyType::Uuid | KeyType::Ulid => {
+            key_column(table, "id", kind).primary();
         }
     }
 }
@@ -33,7 +30,7 @@ pub(crate) fn primary_key(table: &mut Blueprint, kind: KeyType) {
 /// MariaDB they are `timestamp` columns, a type the schema builder doesn't have. A table that
 /// several applications create has one definition.
 pub(crate) async fn create_with_timestamps(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     name: &str,
     columns: impl FnOnce(&mut Blueprint),
 ) -> laravel::Result<()> {
@@ -61,7 +58,7 @@ pub(crate) async fn create_with_timestamps(
 
 /// Reconcile the columns left by the old migrations when the create steps are already recorded.
 pub(crate) async fn reconcile_timestamps(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     tables: [&str; 2],
 ) -> laravel::Result<()> {
     let driver = tx.driver();
@@ -139,7 +136,7 @@ pub(crate) async fn reconcile_timestamps(
 }
 
 async fn convert_mysql_timestamps(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     changes: &[(&str, Vec<String>)],
 ) -> laravel::Result<()> {
     let driver = tx.driver();
@@ -154,7 +151,7 @@ async fn convert_mysql_timestamps(
         for column in columns {
             let quoted = quote(driver, column);
             let invalid = tx
-                .query(laravel::db::sqlx::AssertSqlSafe(format!(
+                .query(laravel::db::AssertSqlSafe(format!(
                     "SELECT 1 FROM {name} WHERE {quoted} IS NOT NULL AND COALESCE(
                      UNIX_TIMESTAMP(CAST({quoted} AS DATETIME(0))), 0) NOT BETWEEN 1 AND {upper} LIMIT 1"
                 )))
@@ -193,7 +190,8 @@ pub(crate) fn key_column<'t>(
     match kind {
         KeyType::Id => table.big_integer(name).unsigned(),
         KeyType::Uuid => table.uuid(name),
-        KeyType::Ulid => table.ulid(name),
+        // Keep the existing fixed-width column on PostgreSQL, where `ulid` uses VARCHAR.
+        KeyType::Ulid => table.char(name).length(26),
     }
 }
 
@@ -220,8 +218,8 @@ pub(crate) fn placeholder(driver: Driver, number: usize) -> String {
 }
 
 /// Run one raw statement.
-pub(crate) async fn statement(tx: &mut AnyTransaction<'_>, sql: String) -> laravel::Result<()> {
-    tx.query(laravel::db::sqlx::AssertSqlSafe(sql))
+pub(crate) async fn statement(tx: &mut Transaction<'_>, sql: String) -> laravel::Result<()> {
+    tx.query(laravel::db::AssertSqlSafe(sql))
         .statement()
         .await?;
     Ok(())
@@ -229,11 +227,11 @@ pub(crate) async fn statement(tx: &mut AnyTransaction<'_>, sql: String) -> larav
 
 /// The rows of a raw query, each as the text of its columns, `None` for NULL.
 pub(crate) async fn rows(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     sql: String,
     bindings: &[&str],
 ) -> laravel::Result<Vec<Vec<Option<String>>>> {
-    let mut query = tx.query(laravel::db::sqlx::AssertSqlSafe(sql));
+    let mut query = tx.query(laravel::db::AssertSqlSafe(sql));
     for binding in bindings {
         query = query.bind(Value::Text(Some((*binding).into())));
     }
@@ -256,7 +254,7 @@ pub(crate) enum Exact {
 
 impl Exact {
     /// What `driver` — MySQL or MariaDB — offers.
-    pub(crate) async fn of(tx: &mut AnyTransaction<'_>) -> laravel::Result<Self> {
+    pub(crate) async fn of(tx: &mut Transaction<'_>) -> laravel::Result<Self> {
         if tx.driver() == Driver::MariaDb {
             return Ok(Self::Collation("utf8mb4_nopad_bin"));
         }

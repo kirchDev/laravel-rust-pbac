@@ -1,8 +1,6 @@
 use std::fmt;
 
-use laravel::db::{
-    self, AnyConnection, AnyRow, Builder, Condition, FromRow, IntoExpr, Values, col,
-};
+use laravel::db::{self, Builder, Condition, Connection, FromRow, IntoExpr, Row, Values, col};
 
 use crate::cache;
 use crate::config::PbacConfig;
@@ -92,7 +90,7 @@ pub struct Permission {
 }
 
 impl FromRow for Role {
-    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
         let morph: Option<String> = row.try_get("context_type")?;
         let id: Option<String> = row.try_get("context_id")?;
         Ok(Self {
@@ -104,7 +102,7 @@ impl FromRow for Role {
 }
 
 impl FromRow for Permission {
-    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
         Ok(Self {
             id: row.try_get("id")?,
             name: row.try_get("name")?,
@@ -139,7 +137,7 @@ impl Permission {
     }
 
     pub(crate) async fn find_on(
-        connection: &AnyConnection,
+        connection: &Connection,
         config: &PbacConfig,
         name: &str,
     ) -> laravel::Result<Option<Self>> {
