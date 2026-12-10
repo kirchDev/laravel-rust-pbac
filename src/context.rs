@@ -1,0 +1,212 @@
+use std::fmt;
+use std::future::Future;
+
+use laravel::db::Value;
+use laravel::model::Model;
+
+use crate::error::PbacError;
+
+/// The model a role belongs to: an organisation, a team, a project.
+///
+/// A context is stored as the model's morph type and its key as a string, whatever the key's
+/// type, and both are compared exactly. The morph type is Laravel for Rust's `Meta::morph`: the
+/// struct name in snake case unless `#[model(morph = "..")]` sets one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Context {
+    morph: String,
+    id: String,
+}
+
+impl Context {
+    /// The context `model` is.
+    pub fn of<M: Model>(model: &M) -> Self {
+        Self {
+            morph: M::META.morph.to_owned(),
+            id: M::META.key.get(model).to_string(),
+        }
+    }
+
+    /// A context by morph type and key alone, such as one typed on the command line.
+    pub fn new(morph: impl Into<String>, id: impl fmt::Display) -> Self {
+        Self {
+            morph: morph.into(),
+            id: id.to_string(),
+        }
+    }
+
+    #[must_use]
+    pub fn morph(&self) -> &str {
+        &self.morph
+    }
+
+    /// The model's key as a string.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl fmt::Display for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.morph, self.id)
+    }
+}
+
+impl<M: Model> From<&M> for Context {
+    fn from(model: &M) -> Self {
+        Self::of(model)
+    }
+}
+
+/// A model passed to [`with_contexts`]: its [`Context`] and the column values it was passed with.
+///
+/// Models of different types go into one call through [`ActiveContext::of`]:
+/// `with_contexts([ActiveContext::of(&organisation), ActiveContext::of(&team)], ..)`.
+#[derive(Clone, Debug)]
+pub struct ActiveContext {
+    context: Context,
+    columns: Vec<Value<'static>>,
+}
+
+impl ActiveContext {
+    pub fn of<M: Model>(model: &M) -> Self {
+        Self {
+            context: Context::of(model),
+            columns: M::META
+                .columns
+                .iter()
+                .map(|column| (column.value)(model).into_owned())
+                .collect(),
+        }
+    }
+}
+
+impl<M: Model> From<&M> for ActiveContext {
+    fn from(model: &M) -> Self {
+        Self::of(model)
+    }
+}
+
+tokio::task_local! {
+    static CONTEXTS: Vec<Context>;
+}
+
+/// The contexts whose roles apply to the current task, sorted, each once.
+///
+/// The set only exists inside [`with_contexts`], so it ends with the future it wraps and can't
+/// carry over into another request. Outside, it is empty and only global roles apply.
+#[must_use]
+pub fn active_contexts() -> Vec<Context> {
+    CONTEXTS.try_with(Clone::clone).unwrap_or_default()
+}
+
+/// Run `future` with `contexts` active: a role of any of them applies, and so does every global
+/// role. Inside another call, the outer set applies again once `future` is done.
+///
+/// The order of `contexts` makes no difference, and a model passed twice counts once.
+///
+/// # Errors
+///
+/// Fails before `future` runs when two entries are the same model with different column
+/// values; the set that was active stays active. Otherwise returns what `future` returns.
+pub async fn with_contexts<T, F>(
+    contexts: impl IntoIterator<Item = impl Into<ActiveContext>>,
+    future: F,
+) -> laravel::Result<T>
+where
+    F: Future<Output = laravel::Result<T>>,
+{
+    let mut active: Vec<ActiveContext> = Vec::new();
+    for entry in contexts {
+        let entry = entry.into();
+        match active.iter().find(|known| known.context == entry.context) {
+            Some(known) if known.columns != entry.columns => {
+                return Err(PbacError::ConflictingContexts {
+                    context: entry.context.to_string(),
+                }
+                .into());
+            }
+            Some(_) => {}
+            None => active.push(entry),
+        }
+    }
+    let mut active: Vec<Context> = active.into_iter().map(|entry| entry.context).collect();
+    active.sort();
+    CONTEXTS.scope(active, future).await
+}
+
+/// Run `future` with no active context, so only global roles apply.
+pub async fn without_contexts<F: Future>(future: F) -> F::Output {
+    CONTEXTS.scope(Vec::new(), future).await
+}
+
+/// The contexts a check counts: every active one when the record names none, else those the
+/// record names that are active too.
+pub(crate) fn effective(record: Option<&[Context]>) -> Vec<Context> {
+    let active = active_contexts();
+    match record {
+        None => active,
+        Some(named) => active
+            .into_iter()
+            .filter(|context| named.contains(context))
+            .collect(),
+    }
+}
+
+/// Where a role call looks for its role and changes assignments: among the global roles, or among
+/// the roles of one context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The one active context. Fails when none or several are active.
+    Active,
+    /// The global roles.
+    Global,
+    /// The roles of this context, whether it is active or not.
+    Context(Context),
+}
+
+impl Place {
+    /// The roles of the context `model` is.
+    pub fn of<M: Model>(model: &M) -> Self {
+        Self::Context(Context::of(model))
+    }
+
+    /// The context the place stands for, `None` for the global roles.
+    pub(crate) fn resolve(self) -> Result<Option<Context>, PbacError> {
+        match self {
+            Self::Global => Ok(None),
+            Self::Context(context) => Ok(Some(context)),
+            Self::Active => {
+                let mut active = active_contexts();
+                match active.len() {
+                    0 => Err(PbacError::NoActiveContext),
+                    1 => Ok(active.pop()),
+                    _ => Err(PbacError::SeveralActiveContexts),
+                }
+            }
+        }
+    }
+}
+
+impl From<Context> for Place {
+    fn from(context: Context) -> Self {
+        Self::Context(context)
+    }
+}
+
+impl From<&Context> for Place {
+    fn from(context: &Context) -> Self {
+        Self::Context(context.clone())
+    }
+}
+
+impl From<Option<Context>> for Place {
+    fn from(context: Option<Context>) -> Self {
+        context.map_or(Self::Global, Self::Context)
+    }
+}
+
+/// How a place reads in a message: `global`, or the context as `type:id`.
+pub(crate) fn describe(context: Option<&Context>) -> String {
+    context.map_or_else(|| "global".to_owned(), ToString::to_string)
+}

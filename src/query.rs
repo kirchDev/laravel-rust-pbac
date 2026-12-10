@@ -1,9 +1,9 @@
 use laravel::db::{self, Builder, col};
 
 use crate::config::PbacConfig;
+use crate::context::Context;
 use crate::key::Key;
-use crate::models::Role;
-use crate::organisation::current_organisation;
+use crate::models::{Role, in_context, role_columns};
 use crate::target::Target;
 
 /// `table AS alias`, for a configured table name.
@@ -25,28 +25,20 @@ fn assigned_roles(actor: &Target, config: &PbacConfig) -> Builder {
         )
 }
 
-/// [`assigned_roles`], limited to the roles that apply in the current organisation: global roles,
-/// plus the active organisation's roles.
-fn actor_roles(actor: &Target, config: &PbacConfig) -> Builder {
-    let columns = &config.columns;
-    let query = assigned_roles(actor, config);
-    if !config.organisation_enabled {
-        return query;
-    }
-
-    let organisation = col(format!("roles.{}", columns.organisation_foreign_key));
-    let global = organisation.clone().is_null();
-    match current_organisation() {
-        Some(current) => {
-            query.filter(global | organisation.eq(current.bind(config.keys.organisation)))
-        }
-        None => query.filter(global),
-    }
+/// [`assigned_roles`], limited to the roles that count in `contexts`: the global roles, plus the
+/// roles of each of those contexts.
+fn actor_roles(actor: &Target, contexts: &[Context], config: &PbacConfig) -> Builder {
+    let counting = contexts
+        .iter()
+        .fold(in_context("roles", None), |counting, context| {
+            counting | in_context("roles", Some(context))
+        });
+    assigned_roles(actor, config).filter(counting)
 }
 
 /// [`actor_roles`] joined to the grants of those roles.
-fn actor_grants(actor: &Target, config: &PbacConfig) -> Builder {
-    actor_roles(actor, config).join(
+fn actor_grants(actor: &Target, contexts: &[Context], config: &PbacConfig) -> Builder {
+    actor_roles(actor, contexts, config).join(
         aliased(&config.tables.role_has_permissions, "role_permissions"),
         col("roles.id").eq(col(format!(
             "role_permissions.{}",
@@ -64,13 +56,15 @@ fn untargeted(config: &PbacConfig) -> db::Condition {
         .is_null()
 }
 
-/// Whether one of `actor`'s roles grants `permission` for every model or for `target`.
-pub(crate) async fn actor_has_permission(
+/// The first role, by ascending key, through which `actor` is granted `permission` in `contexts`,
+/// for every model or for `target`.
+pub(crate) async fn granting_role(
     actor: &Target,
     permission: &Key,
     target: Option<&Target>,
+    contexts: &[Context],
     config: &PbacConfig,
-) -> laravel::Result<bool> {
+) -> laravel::Result<Option<Role>> {
     let matching = match target {
         None => untargeted(config),
         Some(target) => {
@@ -84,7 +78,7 @@ pub(crate) async fn actor_has_permission(
         }
     };
 
-    actor_grants(actor, config)
+    actor_grants(actor, contexts, config)
         .filter(
             col(format!(
                 "role_permissions.{}",
@@ -93,16 +87,19 @@ pub(crate) async fn actor_has_permission(
             .eq(permission.bind(config.keys.primary)),
         )
         .filter(matching)
-        .exists()
+        .select(role_columns("roles"))
+        .order_by("roles.id")
+        .first()
         .await
 }
 
-/// The names of the permissions `actor`'s roles grant for every model, sorted.
+/// The names of the permissions `actor`'s roles grant for every model in `contexts`, sorted.
 pub(crate) async fn untargeted_permission_names(
     actor: &Target,
+    contexts: &[Context],
     config: &PbacConfig,
 ) -> laravel::Result<Vec<String>> {
-    actor_grants(actor, config)
+    actor_grants(actor, contexts, config)
         .join(
             aliased(&config.tables.permissions, "permissions"),
             col(format!(
@@ -120,21 +117,16 @@ pub(crate) async fn untargeted_permission_names(
         .await
 }
 
-/// Every role assigned to `actor`, in any organisation, ordered by name.
+/// Every role assigned to `actor`, wherever it belongs, ordered by name and then by key.
 pub(crate) async fn actor_role_list(
     actor: &Target,
     config: &PbacConfig,
 ) -> laravel::Result<Vec<Role>> {
-    let query = assigned_roles(actor, config).order_by("roles.name");
-    let query = if config.organisation_enabled {
-        query.select((
-            "roles.id",
-            col(format!("roles.{}", config.columns.organisation_foreign_key))
-                .alias("organisation_id"),
-            "roles.name",
-        ))
-    } else {
-        query.select(["roles.id", "roles.name"])
-    };
-    query.get().await
+    assigned_roles(actor, config)
+        .select(role_columns("roles"))
+        .distinct()
+        .order_by("roles.name")
+        .order_by("roles.id")
+        .get()
+        .await
 }

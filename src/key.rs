@@ -5,7 +5,7 @@ use laravel::str::{Ulid, Uuid};
 
 use crate::config::KeyType;
 
-/// A role, permission or organisation key: an integer, or a UUID or ULID as text.
+/// A role or permission key: an integer, or a UUID or ULID as text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Int(i64),
@@ -54,6 +54,15 @@ impl Key {
             (None, KeyType::Id) => Value::BigInteger(None),
             (None, KeyType::Uuid) => Value::Uuid(None),
             (None, KeyType::Ulid) => Value::Ulid(None),
+        }
+    }
+}
+
+impl serde::Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Int(id) => serializer.serialize_i64(*id),
+            Self::Text(text) => serializer.serialize_str(text),
         }
     }
 }

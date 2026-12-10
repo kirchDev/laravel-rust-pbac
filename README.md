@@ -2,7 +2,7 @@
 
 # 🛡️ laravel-rust-pbac
 
-**Policy-based access control for [Laravel for Rust](https://docs.rs/laravel-rust) — roles, permissions, multi-tenant scoping and decision tracing, on the same schema as [laravel-pbac](https://github.com/kirchDev/laravel-pbac).**
+**Policy-based access control for [Laravel for Rust](https://docs.rs/laravel-rust) — roles, permissions, roles that belong to an organisation, a team or any other model, and decision tracing, on the same schema as [laravel-pbac](https://github.com/kirchDev/laravel-pbac).**
 
 [![Crates.io](https://img.shields.io/crates/v/laravel-rust-pbac.svg?style=flat-square&color=4f46e5)](https://crates.io/crates/laravel-rust-pbac)
 [![Downloads](https://img.shields.io/crates/d/laravel-rust-pbac.svg?style=flat-square&color=4f46e5)](https://crates.io/crates/laravel-rust-pbac)
@@ -18,7 +18,7 @@
 ---
 
 ```rust
-with_organisation(org.id, pbac.allows(&user, "members.invite", None)).await?; // ✅
+with_contexts([&organisation], pbac.allows(&user, "members.invite", None)).await?; // ✅
 ```
 
 That's it. Tenant-aware authorization in one call, answered from a per-request cache, with a trace of why.
@@ -55,11 +55,11 @@ The migrations run with your own on the next `migrate`.
 Every `#[model]` can hold roles through the `HasRoles` trait — no derive, no attribute:
 
 ```rust
-use laravel_pbac::{HasRoles, Pbac, Role, Target};
+use laravel_pbac::{HasRoles, Pbac, Place, Role, Target};
 
-let editor = Role::find_or_create("editor", None).await?;
+let editor = Role::find_or_create("editor", Place::Global).await?;
 editor.give_permission_to("posts.update", None).await?;
-user.assign_role(&editor).await?;
+user.assign_role(&editor, Place::Global).await?;
 
 let pbac = laravel::resolve::<Pbac>().await?;
 pbac.allows(&user, "posts.update", None).await?;                      // ✅ true
@@ -72,7 +72,7 @@ A grant can also target a single model: `role.give_permission_to("posts.delete",
 ## ✨ Features
 
 - **🎭 Roles & permissions** — grants for every model or for one target model, integer / UUID / ULID keys.
-- **🏢 Organisation/tenant scoping** — task-local, so a scope ends with the future it wraps and never leaks into another request.
+- **🏢 Contexts** — a role is global or belongs to one model: an organisation, a team, a project. The active contexts are task-local, so they end with the future they wrap and never leak into another request.
 - **🚪 Policy integration** — `Pbac::access` returns a Laravel for Rust `Access`, ready for `#[policy]` methods.
 - **⚡ Per-request cache** — repeated checks in one request are free; every write through the package forgets it.
 - **🔍 Decision trace** — the steps behind every decision, redacted in production; optional structured logging.
@@ -102,29 +102,73 @@ impl PostPolicy {
 
 `inspect` returns `None` for an ability no permission row names, so your own rules keep deciding until you create one. Set `PbacConfig::manage_existing_permissions_only` to `false` to deny those instead.
 
-## 🏢 Multi-tenant authorization
+## 🏢 Contexts
 
-Enable organisation scoping (`PBAC_ORGANISATION_ENABLED=true`, or in your config callback), then scope the checks:
+A role is global, or it belongs to exactly one model — its context — from the moment it is created. A global role always counts. A role with a context counts while that context is active:
 
 ```rust
-use laravel_pbac::{with_organisation, without_organisation};
+use laravel_pbac::{Place, with_contexts, without_contexts};
 
-let admin = Role::find_or_create("admin", Some(org.id.into())).await?;   // organisation-bound
-let support = Role::find_or_create("support", None).await?;              // global
+let admin = Role::find_or_create("admin", Place::of(&organisation)).await?;   // belongs to the organisation
+let support = Role::find_or_create("support", Place::Global).await?;          // global
 
-with_organisation(org.id, async {
-    pbac.allows(&user, "members.invite", None).await   // org roles + global roles
+with_contexts([&organisation], async {
+    pbac.allows(&user, "members.invite", None).await   // the organisation's roles + global roles
 }).await?;
 
-without_organisation(pbac.allows(&user, "admin.impersonate", None)).await?; // global roles only
+without_contexts(pbac.allows(&user, "admin.impersonate", None)).await?;       // global roles only
 ```
 
-The organisation is part of the cache key, so a decision made in one organisation is never reused in another.
+Any `#[model]` can be a context. It is stored as its morph type and its key as a string, and both are compared exactly. Several contexts can be active at once, and a matching role in any of them is enough; models of different types go in through `ActiveContext::of(&model)`. The order and repeats make no difference, but two copies of one model with different column values are refused, and the set that was active stays active.
+
+A record can name the contexts it belongs to. A role with a context then counts only if its context is active **and** named by the record:
+
+```rust
+let target = Target::of(&post).in_contexts([&organisation]);
+pbac.allows(&user, "posts.update", Some(target)).await?;
+```
+
+A target that names no contexts belongs to every active one; one that names an empty list is left with the global roles.
 
 <details>
-<summary>Resolving roles by name never crosses scopes</summary>
+<summary>Role calls work in exactly one place</summary>
 
-`Role::named("owner")` looks in the active organisation only and fails outside `with_organisation` while organisations are enabled — a forgotten scope must not silently pick a global role of the same name. `Role::global("superadmin")` finds a global role explicitly.
+`assign_role`, `remove_role`, `has_role` and `sync_roles` take the role — a name, a key or a `Role` — and the `Place` to look it up in:
+
+| Place                   | Where the role is looked up                                          |
+| :---------------------- | :------------------------------------------------------------------- |
+| `Place::Global`         | Among the global roles.                                              |
+| `Place::of(&model)`     | Among the roles of that context, active or not.                      |
+| `Place::Active`         | In the one active context. Fails when none or several are active.    |
+
+A role that doesn't belong to the place fails the call and changes nothing; `has_role` answers `false` there. The lookup never falls back, so a forgotten context can't silently pick a global role of the same name.
+
+```rust
+user.assign_role("admin", Place::of(&organisation)).await?;
+user.sync_roles(["editor", "viewer"], Place::of(&organisation)).await?;   // replaces the roles of this place only
+user.sync_roles(Vec::<RoleRef>::new(), Place::Global).await?;             // clears the global roles
+```
+
+`sync_roles` runs in one transaction: an unknown role or a failed write leaves the roles as they were.
+
+</details>
+
+<details>
+<summary>Coming from organisations (0.1)</summary>
+
+`with_organisation`, `without_organisation`, `current_organisation` and the settings `organisation_enabled`, `columns.organisation_foreign_key` and `keys.organisation` are gone. An organisation is now one kind of context.
+
+The migrations convert existing organisation roles: each becomes a role whose context is its organisation and keeps its key, its grants and its assignments. The migration can't know which model the organisations are, so name it before migrating:
+
+```rust
+Application::configure().with_config(|config, _| {
+    let pbac = config.section_mut::<laravel_pbac::PbacConfig>();
+    pbac.upgrade.organisation_morph = Some("organisation".to_owned());   // the model's morph type
+    // pbac.upgrade.organisation_column = "tenant_id".to_owned();        // if the column had another name
+});
+```
+
+Without it, the migration stops before it changes anything and says which setting is missing. It also stops when several roles without an organisation share a name, and lists the names. A database that only has global roles needs neither setting. Back the database up first: the migrations only run forward.
 
 </details>
 
@@ -136,8 +180,8 @@ Bootstrapping the first administrator is a data operation, not a migration:
 # Grant a global role to the user with key 1
 cargo run -- pbac:role:assign 1 superadmin --global
 
-# Grant an organisation-bound role to a model of another morph type
-cargo run -- pbac:role:assign 0190c3e2-… owner --organisation=42 --type=member
+# Grant a role of organisation 42 to a model of another morph type
+cargo run -- pbac:role:assign 0190c3e2-… owner --context-type=organisation --context-id=42 --type=member
 
 # Take it away again
 cargo run -- pbac:role:revoke 1 superadmin --global
@@ -146,16 +190,17 @@ cargo run -- pbac:role:revoke 1 superadmin --global
 <details>
 <summary>All command options</summary>
 
-| Option           | What it does                                                                                     |
-| :--------------- | :----------------------------------------------------------------------------------------------- |
-| `--global`       | Target the global role. Required while organisations are enabled and the role isn't bound to one. |
-| `--organisation` | Target the role bound to this organisation. Mutually exclusive with `--global`.                   |
-| `--type`         | Morph type of the model that holds the role. Defaults to `PbacConfig::default_morph` (`user`).    |
+| Option           | What it does                                                                                   |
+| :--------------- | :--------------------------------------------------------------------------------------------- |
+| `--global`       | Look the role up among the global roles.                                                       |
+| `--context-type` | Morph type of the model the role belongs to, such as `organisation`. Needs `--context-id`.     |
+| `--context-id`   | Key of the model the role belongs to. Needs `--context-type`.                                  |
+| `--type`         | Morph type of the model that holds the role. Defaults to `PbacConfig::default_morph` (`user`). |
 
 </details>
 
 > [!IMPORTANT]
-> **Scope is never inferred.** While organisations are enabled, exactly one of `--global` / `--organisation=` is required. With them off, neither flag applies.
+> **The place is never inferred.** Every call names one: `--global`, or both `--context-type` and `--context-id`. A missing, half or contradictory choice is rejected before anything changes. The command doesn't load the context's record; it looks the role up by the pair as typed.
 
 Both commands print the model's resulting roles, which is the verification a bootstrap call needs.
 
@@ -167,10 +212,10 @@ Every decision carries its reason code and the steps that led to it:
 let decision = pbac.inspect(&user, "posts.update", None).await?.expect("managed");
 
 decision.reason();               // "pbac.role_permission_allowed" | "pbac.no_matching_role_permission" | …
-decision.trace().formatted();    // "role_permission_query(allowed=true, targeted=false) → role_permission_allowed"
+decision.trace().formatted();    // "role_permission_grant(role_id=1, role=\"editor\", context_type=null, context_id=null) → role_permission_query(allowed=true, targeted=false) → role_permission_allowed"
 ```
 
-Production redacts the trace context (step names stay). `PBAC_TRACE_REDACT=true|false` forces it either way.
+The `role_permission_grant` step names the role that granted access — of several, the one with the lowest key — and the context it belongs to, both `null` for a global role. Production redacts the trace context (step names stay). `PBAC_TRACE_REDACT=true|false` forces it either way.
 
 <details>
 <summary>Structured logging of decisions</summary>
@@ -189,15 +234,17 @@ laravel_pbac::cached(async {
 }).await;
 ```
 
+A decision is remembered for the actor, the ability, the target and the contexts that counted for the check, so a decision made in one context is never reused in another. Inside a database transaction nothing is read from the cache or written to it: what a transaction sees may still be rolled back.
+
 Every write through the package — roles, permissions, grants, assignments — forgets the cache. A write that bypasses the package calls `laravel_pbac::forget_cached()`. To drop the middleware, remove it in your application's `with_middleware`: `middleware.remove::<laravel_pbac::cache_per_request>()`.
 
 ## 🔁 Sharing a database with laravel-pbac
 
-The migrations carry the same names, tables, columns and indexes as [laravel-pbac](https://github.com/kirchDev/laravel-pbac)'s for the same settings, so either application can migrate first. The one thing to align is the morph type: Laravel for Rust stores `user`, Laravel stores `App\Models\User` unless a morph map says otherwise. The [guide](docs/1.guides/2.share-a-database-with-laravel-pbac.md) walks through it.
+The migrations carry the same names, tables, columns and indexes as [laravel-pbac](https://github.com/kirchDev/laravel-pbac)'s for the same settings, so either application can migrate first. Which versions fit together is in the guide. The one thing to align is the morph type: Laravel for Rust stores `user`, Laravel stores `App\Models\User` unless a morph map says otherwise. The [guide](docs/1.guides/2.share-a-database-with-laravel-pbac.md) walks through it.
 
 ## 🚨 Errors and boot checks
 
-The package's own errors are a `PbacError` with an HTTP status attached: a role that isn't found answers **404**, a role looked up by name outside `with_organisation` while organisations are enabled answers **500** — that one is a bug in the calling code. Map either differently in your application's `with_errors`.
+The package's own errors are a `PbacError` with an HTTP status attached: a role that isn't found in its place answers **404**; a role call that leaves its place open while none or several contexts are active, and `with_contexts` given two differing copies of one model, answer **500** — those are bugs in the calling code. Map either differently in your application's `with_errors`.
 
 The provider checks the configured table and column names when the application boots, so a name the migrations or queries couldn't use stops the deploy instead of failing the first request.
 
@@ -215,13 +262,13 @@ The host-model side is polymorphic (`model_type` + `model_id`), so no foreign ke
 
 | Setting                                    | Env                                     | What it controls                                                    |
 | :----------------------------------------- | :-------------------------------------- | :------------------------------------------------------------------ |
-| `organisation_enabled`                     | `PBAC_ORGANISATION_ENABLED`             | Organisation-bound roles. Default `false`.                          |
 | `manage_existing_permissions_only`         | `PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY` | Leave abilities without a permission row undecided. Default `true`. |
 | `redact_traces`                            | `PBAC_TRACE_REDACT`                     | Force trace redaction on or off. Default: redact in production.     |
 | `log_decisions` / `log_on`                 | `PBAC_TRACE_LOG` / `PBAC_TRACE_LOG_ON`  | Log decisions to the `pbac` tracing target.                         |
 | `default_morph`                            | `PBAC_DEFAULT_MORPH`                    | Morph type the console commands assume. Default `user`.             |
 | `tables.*` / `columns.*`                   | —                                       | Table and column names. Set **before** migrating.                   |
 | `keys.*`                                   | —                                       | `Id` / `Uuid` / `Ulid` per key kind. Set **before** migrating.      |
+| `upgrade.*`                                | —                                       | The organisation model and column of a database from 0.1.           |
 
 Change any of them in your config callback:
 

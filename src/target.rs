@@ -4,6 +4,7 @@ use laravel::db::{Expr, IntoExpr};
 use laravel::model::Model;
 
 use crate::config::KeyType;
+use crate::context::Context;
 use crate::key::Key;
 
 /// A model as PBAC stores it: its morph type and its key.
@@ -15,6 +16,7 @@ pub struct Target {
     morph: String,
     key: Expr,
     display: String,
+    contexts: Option<Vec<Context>>,
 }
 
 impl Target {
@@ -25,6 +27,7 @@ impl Target {
             morph: M::META.morph.to_owned(),
             key: key.clone().into_expr(),
             display: key.to_string(),
+            contexts: None,
         }
     }
 
@@ -35,6 +38,7 @@ impl Target {
             morph: morph.into(),
             key: key.into_expr(),
             display,
+            contexts: None,
         }
     }
 
@@ -43,7 +47,25 @@ impl Target {
             morph: morph.into(),
             key: key.bind(kind).into_expr(),
             display: key.to_string(),
+            contexts: None,
         }
+    }
+
+    /// Name the contexts the record belongs to. A role with a context then counts for the record
+    /// only while its context is active and among these; global roles count as before. An empty
+    /// list leaves only the global roles.
+    ///
+    /// A target that names no contexts belongs to every active one.
+    #[must_use]
+    pub fn in_contexts(mut self, contexts: impl IntoIterator<Item = impl Into<Context>>) -> Self {
+        self.contexts = Some(contexts.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// The contexts the record names, `None` when it names none.
+    #[must_use]
+    pub fn contexts(&self) -> Option<&[Context]> {
+        self.contexts.as_deref()
     }
 
     #[must_use]
@@ -53,6 +75,11 @@ impl Target {
 
     pub(crate) fn key(&self) -> Expr {
         self.key.clone()
+    }
+
+    /// The key as a string.
+    pub(crate) fn id(&self) -> &str {
+        &self.display
     }
 }
 

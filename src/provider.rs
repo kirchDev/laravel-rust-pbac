@@ -10,6 +10,8 @@ use crate::console::{AssignRole, RevokeRole};
 use crate::error::PbacError;
 use crate::pbac::Pbac;
 
+const LEGACY_ROLE_COLUMNS: [&str; 4] = ["id", "name", "created_at", "updated_at"];
+
 /// Registers the PBAC config, migrations, commands, the per-request cache and the [`Pbac`]
 /// service.
 ///
@@ -60,14 +62,27 @@ impl ServiceProvider for PbacServiceProvider {
             }
         }
 
-        let tables = config.identifiers()[..4]
+        let tables = config.identifiers()[..PbacConfig::TABLES]
             .iter()
             .map(|(_, name)| *name)
             .collect::<HashSet<_>>();
-        if tables.len() < 4 {
+        if tables.len() < PbacConfig::TABLES {
             return Err(PbacError::InvalidConfig {
                 setting: "tables",
                 reason: "every table needs a name of its own".to_owned(),
+            }
+            .into());
+        }
+
+        // These columns existed whether or not organisations were enabled.
+        let legacy = config.upgrade.organisation_column.as_str();
+        if LEGACY_ROLE_COLUMNS
+            .iter()
+            .any(|column| column.eq_ignore_ascii_case(legacy))
+        {
+            return Err(PbacError::InvalidConfig {
+                setting: "upgrade.organisation_column",
+                reason: format!("`{legacy}` is a column every roles table has"),
             }
             .into());
         }
