@@ -11,25 +11,11 @@
 [![MSRV](https://img.shields.io/crates/msrv/laravel-rust-pbac?style=flat-square&color=dea584)](https://crates.io/crates/laravel-rust-pbac)
 [![License: MIT](https://img.shields.io/crates/l/laravel-rust-pbac.svg?style=flat-square&color=10b981)](LICENSE)
 
-**Looking for Laravel or Laravel for Go?** → [laravel-pbac](https://github.com/kirchDev/laravel-pbac) · [laravel-go-pbac](https://github.com/kirchDev/laravel-go-pbac)
+**[📚 Documentation](https://laravel-pbac.duxt.page/rust)** · Also for [Laravel](https://github.com/kirchDev/laravel-pbac) and [Laravel for Go](https://github.com/kirchDev/laravel-go-pbac)
 
 </div>
 
 ---
-
-## Installation
-
-This package requires Laravel for Rust 0.3.
-
-```bash
-cargo add laravel-rust-pbac
-```
-
-Register the provider and run the migrations. See [Installation](docs/1.getting-started/1.installation.md) to choose a database driver and set up the schema.
-
-## Quick start
-
-With a user loaded in a migrated Laravel for Rust application, grant and check an ability.
 
 ```rust
 use laravel_pbac::{HasRoles, Pbac, Place, Role};
@@ -42,25 +28,26 @@ let pbac = laravel::resolve::<Pbac>().await?;
 assert!(pbac.allows(&user, "posts.update", None).await?);
 ```
 
-## Features
+That's it. A role, a permission and a check, scoped globally or to any organisation, team or record.
 
-- Scope roles to an organisation, team or another model, or grant access globally.
-- Grant an ability for an entire place or for individual records, with optional conditions.
-- Give roles to a team and let its members inherit them.
-- Allow or deny through access policies and see which rule decided.
-- Cache eligible authorization data for one request.
-- Configure key types and table names, and share a database with laravel-pbac.
+## 📦 Installation
 
-## Documentation
+Requires Laravel for Rust 0.3.
 
-| I want to… | Read |
-| :-------- | :--- |
-| Install the package and try a check | [Getting started](docs/1.getting-started/index.md) |
-| Understand how roles, targets and policies count | [Concepts](docs/2.concepts/index.md) |
-| Set up organisations, teams and repositories | [Worked example](docs/3.guides/01.organisations-teams-and-repositories.md) |
-| Integrate and test access rules | [Guides](docs/3.guides/index.md) |
-| Upgrade an existing installation | [Upgrade from 0.1](docs/3.guides/08.upgrade-from-0-1.md) |
-| Share data with a Laravel application | [Shared database](docs/3.guides/10.share-a-database-with-laravel-pbac.md) |
-| Look up tables, console options or reason codes | [Reference](docs/4.reference/index.md) |
+```bash
+cargo add laravel-rust-pbac
+```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to work on the package.
+Register the provider and run the migrations. The [installation guide](https://laravel-pbac.duxt.page/rust/getting-started/installation) picks the database driver and sets up the schema.
+
+## 🤝 Contributing
+
+Target `dev` and use Conventional Commits; setup and checks are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## 🛣️ Versioning
+
+[Semantic Versioning](https://semver.org/) via [release-please](https://github.com/googleapis/release-please) — see the [release notes](https://github.com/kirchDev/laravel-rust-pbac/releases).
+
+## 📄 License
+
+[MIT](LICENSE) © [Titus Kirch](https://github.com/TitusKirch/) / [IT-Dienstleistungen Titus Kirch](https://kirch.dev)
