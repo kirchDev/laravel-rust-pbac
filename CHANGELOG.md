@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/kirchDev/laravel-rust-pbac/compare/v0.2.0...v0.3.0) (2026-12-11)
+
+
+### Features
+
+* **docs:** add a contributing section and source the comparison ([#31](https://github.com/kirchDev/laravel-rust-pbac/issues/31)) ([27cc235](https://github.com/kirchDev/laravel-rust-pbac/commit/27cc2357ec7ef5f88fcb2436c26f76d546b63055))
+
 ## [0.2.0](https://github.com/kirchDev/laravel-rust-pbac/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 
