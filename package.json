@@ -1,7 +1,7 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
   "name": "@kirchdev/laravel-rust-pbac",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Meta tooling (lint, format, commit hooks) for the laravel-rust-pbac crate. The crate itself is published to crates.io, not npm.",
   "keywords": [
