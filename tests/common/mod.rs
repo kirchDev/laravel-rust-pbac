@@ -30,6 +30,20 @@ pub struct Member {
     pub name: String,
 }
 
+/// A host model that roles belong to.
+#[model]
+pub struct Organisation {
+    pub id: i64,
+    pub name: String,
+}
+
+/// A second kind of context, keyed by UUID.
+#[model]
+pub struct Team {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// One in-memory SQLite database for the whole test: a second connection would open a second,
 /// empty database.
 fn memory() -> ConnectionConfig {
@@ -80,8 +94,48 @@ pub fn create() -> Application {
     configure().create()
 }
 
-pub fn with_organisations() -> Application {
-    configure_with(|config| config.organisation_enabled = true).create()
+pub fn with_permission_conditions() -> Application {
+    configure_with(register_permission_conditions).create()
+}
+
+pub fn with_inherited_permission_conditions() -> Application {
+    configure_with(|config| {
+        register_permission_conditions(config);
+        config.holder_models.register::<Organisation>(None);
+    })
+    .create()
+}
+
+pub fn register_permission_conditions(config: &mut PbacConfig) {
+    config
+        .conditions
+        .register("owns-post", |input| {
+            Box::pin(async move {
+                let Some(user) = input.actor.downcast_ref::<User>() else {
+                    return Ok(false);
+                };
+                let Some(post) = input.record.downcast_ref::<Post>() else {
+                    return Ok(false);
+                };
+                Ok(user.id == post.user_id
+                    && input.permission.name == "posts.update"
+                    && input
+                        .contexts
+                        .iter()
+                        .any(|context| context.morph() == "team"))
+            })
+        })
+        .expect("nonempty name");
+    config
+        .conditions
+        .register("always", |_| Box::pin(async { Ok(true) }))
+        .expect("nonempty name");
+    config
+        .conditions
+        .register("unavailable", |_| {
+            Box::pin(async { Err(std::io::Error::other("condition unavailable").into()) })
+        })
+        .expect("nonempty name");
 }
 
 pub fn managing_every_ability() -> Application {
@@ -94,22 +148,31 @@ pub fn redacting() -> Application {
         .create()
 }
 
+pub fn with_holders() -> Application {
+    configure_with(|config| {
+        config
+            .holder_models
+            .register::<Organisation>(Some("retired_at"));
+    })
+    .create()
+}
+
 pub fn with_custom_schema() -> Application {
     configure_with(|config| {
         config.tables.roles = "acl_roles".to_owned();
         config.tables.permissions = "acl_permissions".to_owned();
         config.tables.role_has_permissions = "acl_grants".to_owned();
         config.tables.model_has_roles = "acl_assignments".to_owned();
+        config.tables.assignment_locks = "acl_locks".to_owned();
+        config.tables.policies = "acl_policies".to_owned();
+        config.tables.policy_has_permissions = "acl_policy_permissions".to_owned();
         config.columns.role_pivot_key = "role_uuid".to_owned();
         config.columns.permission_pivot_key = "permission_uuid".to_owned();
         config.columns.model_morph_key = "model_uuid".to_owned();
         config.columns.target_morph_key = "target_uuid".to_owned();
-        config.columns.organisation_foreign_key = "tenant_id".to_owned();
         config.keys.primary = KeyType::Uuid;
         config.keys.model_morph = KeyType::Uuid;
         config.keys.target_morph = KeyType::Uuid;
-        config.keys.organisation = KeyType::Ulid;
-        config.organisation_enabled = true;
     })
     .create()
 }
@@ -119,21 +182,35 @@ pub async fn statement(sql: impl Into<String>) -> laravel::Result<()> {
     laravel::resolve::<DatabaseManager>()
         .await?
         .default_connection()?
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.into()))
+        .query(laravel::db::AssertSqlSafe(sql.into()))
         .statement()
         .await?;
     Ok(())
 }
 
-/// The names of the tables and indexes in the database.
-pub async fn schema() -> laravel::Result<Vec<String>> {
+/// The first column of every row `sql` returns, as text.
+pub async fn column(sql: impl Into<String>) -> laravel::Result<Vec<String>> {
     let rows = laravel::resolve::<DatabaseManager>()
         .await?
         .default_connection()?
-        .query("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")
+        .query(laravel::db::AssertSqlSafe(sql.into()))
         .select()
         .await?;
-    rows.iter().map(|row| row.try_get("name")).collect()
+    rows.iter().map(|row| row.try_get(0)).collect()
+}
+
+/// The names of the tables and indexes in the database.
+pub async fn schema() -> laravel::Result<Vec<String>> {
+    column("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").await
+}
+
+/// The statements that created the tables and indexes of the database, as SQLite keeps them.
+pub async fn definitions() -> laravel::Result<Vec<String>> {
+    column(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' \
+         AND name <> 'migrations' ORDER BY tbl_name, type DESC, name",
+    )
+    .await
 }
 
 /// The host application's tables, with two users and two posts by the first.
@@ -145,6 +222,19 @@ pub async fn fixtures() -> laravel::Result<(User, User, Post, Post)> {
     let first = Post::create().user_id(taylor.id).await?;
     let second = Post::create().user_id(taylor.id).await?;
     Ok((taylor, abigail, first, second))
+}
+
+/// Two organisations and a team, in tables of their own.
+pub async fn contexts() -> laravel::Result<(Organisation, Organisation, Team)> {
+    statement("CREATE TABLE organisations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)").await?;
+    statement("CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL)").await?;
+    let acme = Organisation::create().name("Acme".to_owned()).await?;
+    let globex = Organisation::create().name("Globex".to_owned()).await?;
+    let team = Team::create()
+        .id(laravel::str::uuid7())
+        .name("Platform".to_owned())
+        .await?;
+    Ok((acme, globex, team))
 }
 
 /// Assign `role` to `user` behind the package's back, so the package can't forget its cache.

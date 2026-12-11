@@ -1,15 +1,13 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-use crate::migration::{config, primary_key};
+use crate::migration::{config, create_with_timestamps, primary_key};
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = config();
-    tx.schema()
-        .create(&config.tables.permissions, |table| {
-            primary_key(table, config.keys.primary);
-            table.string("name");
-            table.timestamps();
-            table.unique(["name"]).name("permissions_name_unique");
-        })
-        .await
+    create_with_timestamps(tx, &config.tables.permissions, |table| {
+        primary_key(table, config.keys.primary);
+        table.string("name");
+        table.unique(["name"]).name("permissions_name_unique");
+    })
+    .await
 }

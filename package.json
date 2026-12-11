@@ -15,7 +15,7 @@
     "roles",
     "rust"
   ],
-  "homepage": "https://github.com/kirchDev/laravel-rust-pbac#readme",
+  "homepage": "https://laravel-pbac.duxt.page/rust",
   "bugs": {
     "url": "https://github.com/kirchDev/laravel-rust-pbac/issues"
   },
@@ -46,9 +46,9 @@
     "@commitlint/types": "^21.3.0",
     "@types/node": "^26.6.11",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.3",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
+    "lint-staged": "^17.7.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
     "taze": "^21.3.0",
     "typescript": "^7.0.2"
   },

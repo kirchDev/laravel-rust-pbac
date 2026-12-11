@@ -3,9 +3,10 @@ name = "laravel-rust-pbac"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Policy-based access control for laravel-rust: roles, permissions, organisation-scoped authorization and decision traces."
+description = "Policy-based access control for Laravel for Rust: roles, permissions, roles that belong to a context, and decision traces."
 license = "MIT"
 authors = ["Titus Kirch"]
+homepage = "https://laravel-pbac.duxt.page/rust"
 repository = "https://github.com/kirchDev/laravel-rust-pbac"
 documentation = "https://docs.rs/laravel-rust-pbac"
 readme = "README.md"
@@ -25,18 +26,23 @@ include = [
 name = "laravel_pbac"
 
 [dependencies]
+hex = "0.4"
 # `database` for the migrations; the application's own laravel-rust dependency picks the driver.
-laravel-rust = { version = "0.1.2", default-features = false, features = [
+laravel-rust = { version = "0.3", default-features = false, features = [
   "database"
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "sync"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
-laravel-rust = { version = "0.1.2", default-features = false, features = [
+# SQLite runs the regular tests. The schema parity script also exercises the server drivers.
+laravel-rust = { version = "0.3", default-features = false, features = [
+  "database-mysql",
+  "database-postgres",
   "database-sqlite"
 ] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [

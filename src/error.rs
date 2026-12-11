@@ -3,25 +3,83 @@ use laravel::errors::Status;
 /// The errors the package's own operations return, each with its HTTP status.
 #[derive(Debug, thiserror::Error, Status)]
 pub enum PbacError {
-    /// A role was looked up by name while organisations are enabled, outside
-    /// [`with_organisation`](crate::with_organisation). The lookup never falls back to a global
-    /// role, so this is a bug in the calling code.
-    #[error(
-        "Refusing to resolve role [{name}]: no active organisation. Use Role::global for a global \
-         role, or run the call inside laravel_pbac::with_organisation."
-    )]
+    /// A role call left its place open while no context was active. The call never falls back
+    /// to global roles, so this is a bug in the calling code.
+    #[error("No active context. Name a context or pass Place::Global.")]
     #[status(500)]
-    NoActiveOrganisation { name: String },
+    NoActiveContext,
 
-    /// No role has this name in the scope it was looked up in.
-    #[error("Role [{name}] not found (organisation: {scope}).")]
+    /// A role call left its place open while several contexts were active, so it can't tell
+    /// which one is meant.
+    #[error("Several active contexts. Name a context or pass Place::Global.")]
+    #[status(500)]
+    SeveralActiveContexts,
+
+    /// [`with_contexts`](crate::with_contexts) was given two copies of one model whose columns
+    /// differ, so it can't tell which one is current.
+    #[error("Context [{context}] was passed twice with different attributes.")]
+    #[status(500)]
+    ConflictingContexts { context: String },
+
+    /// No role has this name or key in the place it was looked up in.
+    #[error("Role [{role}] not found in {place}.")]
     #[status(404)]
-    RoleNotFound { name: String, scope: String },
+    RoleNotFound { role: String, place: String },
 
-    /// A console command was given a scope flag that the organisation setting rules out.
+    /// The application has no callback registered under this condition name.
+    #[error("Permission condition [{condition}] is not registered.")]
+    #[status(422)]
+    UnknownCondition { condition: String },
+
+    /// A role, permission and target identify an existing grant with a different condition.
+    #[error(
+        "Revoke the existing grant for permission [{permission}] before changing its condition."
+    )]
+    #[status(409)]
+    GrantConditionConflict { permission: String },
+    /// A global role cannot be inherited, so it cannot have a membership limit.
+    #[error("A global role cannot have an inheritance limit.")]
+    #[status(422)]
+    GlobalRoleLimit,
+
+    /// A limit supplied by name must name a role.
+    #[error("The inheritance limit must name a non-empty role.")]
+    #[status(422)]
+    EmptyRoleLimit,
+
+    /// A console command was not told one place: `--global`, or a context type and id.
     #[error("{0}")]
     #[status(422)]
-    InvalidScope(&'static str),
+    InvalidPlace(&'static str),
+
+    /// A stored scope cannot be resolved to a context.
+    #[error("Policy entry [{id}] has an incomplete context.")]
+    #[status(500)]
+    InvalidPolicyContext { id: String },
+
+    #[error("Unregistered access policy [{name}].")]
+    #[status(422)]
+    UnregisteredPolicy { name: String },
+
+    #[error("Choose users, guests or all for the policy audience, found [{audience}].")]
+    #[status(422)]
+    InvalidPolicyAudience { audience: String },
+
+    #[error("Permission [{name}] does not exist.")]
+    #[status(404)]
+    PolicyPermissionNotFound { name: String },
+
+    #[error("Invalid policy entry ID [{id}].")]
+    #[status(422)]
+    InvalidPolicyId { id: String },
+
+    #[error("Unknown policy entry [{id}].")]
+    #[status(404)]
+    PolicyEntryNotFound { id: String },
+
+    #[error("Deletion requires confirmation or --force.")]
+    #[status(422)]
+    PolicyConfirmationRequired,
 
     /// A table or column name in [`PbacConfig`](crate::PbacConfig) can't be used. Found at boot.
     #[error("PbacConfig::{setting} is invalid: {reason}")]
@@ -29,5 +87,49 @@ pub enum PbacError {
     InvalidConfig {
         setting: &'static str,
         reason: String,
+    },
+
+    /// The database still holds roles of an organisation, and the migration doesn't know which
+    /// model the organisations are.
+    #[error(
+        "{roles} role(s) still belong to an organisation. Set PbacConfig::upgrade.organisation_morph \
+         to the morph type of the organisation model, then migrate again. Nothing was changed."
+    )]
+    #[status(500)]
+    MissingOrganisationMorph { roles: i64 },
+
+    /// Several roles without an organisation share a name, which global roles can't.
+    #[error(
+        "Conflicting roles: {names}. Rename or merge them, then migrate again. Nothing was changed."
+    )]
+    #[status(500)]
+    ConflictingRoles { names: String },
+
+    /// An existing UTC value falls outside the database's timestamp range.
+    #[error(
+        "The legacy timestamp column {table}.{column} contains a value outside the TIMESTAMP range."
+    )]
+    #[status(500)]
+    InvalidLegacyTimestamp { table: String, column: String },
+
+    /// An identity column has a type the migration can't convert to an exact comparison.
+    #[error("Convert the custom identity column {table}.{column} to {collation} before migrating.")]
+    #[status(500)]
+    CustomIdentityColumn {
+        table: String,
+        column: String,
+        collation: &'static str,
+    },
+
+    /// A foreign key of the application points at a key whose collation the migration changes.
+    #[error(
+        "Coordinate the application foreign key {table}.{column} with the collation change to \
+         {parent}.id before migrating."
+    )]
+    #[status(500)]
+    ForeignKeyInTheWay {
+        table: String,
+        column: String,
+        parent: String,
     },
 }

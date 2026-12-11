@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use common::fixtures;
 use laravel::testing::prelude::*;
-use laravel_pbac::{HasRoles, LogOn, Pbac, Role};
+use laravel_pbac::{HasRoles, LogOn, Pbac, Place, Role};
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -47,12 +47,12 @@ fn logging_denials() -> Application {
 async fn denials_are_logged_when_enabled(app: Application) -> laravel::Result<()> {
     assert_eq!(app.resolve::<Pbac>().await.config().log_on, LogOn::Deny);
     let (taylor, ..) = fixtures().await?;
-    let editor = Role::find_or_create("editor", None).await?;
+    let editor = Role::find_or_create("editor", Place::Global).await?;
     editor.give_permission_to("posts.edit", None).await?;
     let pbac = app.resolve::<Pbac>().await;
 
     assert!(!pbac.allows(&taylor, "posts.edit", None).await?);
-    taylor.assign_role(&editor).await?;
+    taylor.assign_role(&editor, Place::Global).await?;
     assert!(pbac.allows(&taylor, "posts.edit", None).await?);
 
     let output = String::from_utf8(captured().0.lock().unwrap().clone()).unwrap();

@@ -1,11 +1,11 @@
-//! laravel-rust has no global gate, so PBAC reaches policies by being called from them.
+//! Laravel for Rust has no global gate, so PBAC reaches policies by being called from them.
 
 mod common;
 
 use common::{Post, User, fixtures};
 use laravel::auth::{Access, Authorizable, policy};
 use laravel::testing::prelude::*;
-use laravel_pbac::{HasRoles, Pbac, Role, Target};
+use laravel_pbac::{HasRoles, Pbac, Place, Role, Target};
 
 impl Authorizable for User {}
 
@@ -40,9 +40,9 @@ async fn a_policy_defers_to_pbac_for_the_abilities_it_manages(
     assert!(!editor.can(PostPolicy::update, &post).await?);
 
     // Once a permission row exists, PBAC decides, and ownership alone no longer counts.
-    let role = Role::find_or_create("editor", None).await?;
+    let role = Role::find_or_create("editor", Place::Global).await?;
     role.give_permission_to("posts.update", None).await?;
-    editor.assign_role(&role).await?;
+    editor.assign_role(&role, Place::Global).await?;
     assert!(editor.can(PostPolicy::update, &post).await?);
     assert!(!author.can(PostPolicy::update, &post).await?);
     Ok(())

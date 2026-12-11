@@ -1,7 +1,12 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
 use laravel::config::Section;
+
+use crate::access_policy::AccessPolicy;
+use crate::conditions::PermissionConditions;
+use crate::holders::HolderModels;
 
 /// The package's config section. The environment variables set the switches; an application
 /// changes the rest in its config callback:
@@ -9,7 +14,6 @@ use laravel::config::Section;
 /// ```ignore
 /// Application::configure().with_config(|config, _| {
 ///     let pbac = config.section_mut::<laravel_pbac::PbacConfig>();
-///     pbac.organisation_enabled = true;
 ///     pbac.keys.model_morph = laravel_pbac::KeyType::Uuid;
 /// });
 /// ```
@@ -20,9 +24,12 @@ pub struct PbacConfig {
     pub tables: Tables,
     pub columns: Columns,
     pub keys: Keys,
-    /// Whether roles may belong to an organisation; a role without one is global.
-    #[env("PBAC_ORGANISATION_ENABLED", default = false)]
-    pub organisation_enabled: bool,
+    pub upgrade: Upgrade,
+    pub conditions: PermissionConditions,
+    /// Models that pass on roles or have their access data cleaned up on deletion.
+    pub holder_models: HolderModels,
+    /// Application policies, keyed by the short names stored in policy entries.
+    pub policies: HashMap<String, AccessPolicy>,
     /// Whether an ability without a permission row is left undecided (`None`) for the
     /// application's own policies to decide, rather than denied.
     #[env("PBAC_MANAGE_EXISTING_PERMISSIONS_ONLY", default = true)]
@@ -49,6 +56,11 @@ pub struct Tables {
     pub permissions: String,
     pub role_has_permissions: String,
     pub model_has_roles: String,
+    /// One row per model whose role assignments are being changed, which concurrent changes wait
+    /// on.
+    pub assignment_locks: String,
+    pub policies: String,
+    pub policy_has_permissions: String,
 }
 
 impl Default for Tables {
@@ -58,18 +70,20 @@ impl Default for Tables {
             permissions: "permissions".to_owned(),
             role_has_permissions: "role_has_permissions".to_owned(),
             model_has_roles: "model_has_roles".to_owned(),
+            assignment_locks: "pbac_assignment_locks".to_owned(),
+            policies: "policies".to_owned(),
+            policy_has_permissions: "policy_has_permissions".to_owned(),
         }
     }
 }
 
-/// The pivot, morph and organisation column names.
+/// The pivot and morph column names.
 #[derive(Clone, Debug)]
 pub struct Columns {
     pub role_pivot_key: String,
     pub permission_pivot_key: String,
     pub model_morph_key: String,
     pub target_morph_key: String,
-    pub organisation_foreign_key: String,
 }
 
 impl Default for Columns {
@@ -79,7 +93,6 @@ impl Default for Columns {
             permission_pivot_key: "permission_id".to_owned(),
             model_morph_key: "model_id".to_owned(),
             target_morph_key: "target_id".to_owned(),
-            organisation_foreign_key: "organisation_id".to_owned(),
         }
     }
 }
@@ -93,7 +106,28 @@ pub struct Keys {
     pub model_morph: KeyType,
     /// The key of the models a grant targets.
     pub target_morph: KeyType,
-    pub organisation: KeyType,
+}
+
+/// What the migrations need to know about a database that still holds organisation roles.
+///
+/// Read only while migrating. A role that had an organisation becomes a role whose context is
+/// that organisation, and the migration can't tell which model the organisations are.
+#[derive(Clone, Debug)]
+pub struct Upgrade {
+    /// The morph type of the organisation model, such as `organisation`. Needed only while a role
+    /// still has an organisation; the migration stops before changing anything without it.
+    pub organisation_morph: Option<String>,
+    /// The roles column that held the organisation's key.
+    pub organisation_column: String,
+}
+
+impl Default for Upgrade {
+    fn default() -> Self {
+        Self {
+            organisation_morph: None,
+            organisation_column: "organisation_id".to_owned(),
+        }
+    }
 }
 
 /// How a key is stored.
@@ -140,26 +174,45 @@ impl fmt::Display for LogOn {
 }
 
 impl PbacConfig {
+    pub(crate) fn policy_pivot_key(&self) -> &'static str {
+        if self
+            .columns
+            .permission_pivot_key
+            .eq_ignore_ascii_case("policy_id")
+        {
+            "policy_entry_id"
+        } else {
+            "policy_id"
+        }
+    }
+
+    /// How many of [`identifiers`](Self::identifiers) are table names; they come first.
+    pub(crate) const TABLES: usize = 7;
+
     /// Every configured table and column name, each with the setting it comes from.
-    pub(crate) fn identifiers(&self) -> [(&'static str, &str); 9] {
+    pub(crate) fn identifiers(&self) -> [(&'static str, &str); 12] {
+        let (tables, columns) = (&self.tables, &self.columns);
         [
-            ("tables.roles", &self.tables.roles),
-            ("tables.permissions", &self.tables.permissions),
+            ("tables.roles", &tables.roles),
+            ("tables.permissions", &tables.permissions),
+            ("tables.role_has_permissions", &tables.role_has_permissions),
+            ("tables.model_has_roles", &tables.model_has_roles),
+            ("tables.assignment_locks", &tables.assignment_locks),
+            ("tables.policies", &tables.policies),
             (
-                "tables.role_has_permissions",
-                &self.tables.role_has_permissions,
+                "tables.policy_has_permissions",
+                &tables.policy_has_permissions,
             ),
-            ("tables.model_has_roles", &self.tables.model_has_roles),
-            ("columns.role_pivot_key", &self.columns.role_pivot_key),
+            ("columns.role_pivot_key", &columns.role_pivot_key),
             (
                 "columns.permission_pivot_key",
-                &self.columns.permission_pivot_key,
+                &columns.permission_pivot_key,
             ),
-            ("columns.model_morph_key", &self.columns.model_morph_key),
-            ("columns.target_morph_key", &self.columns.target_morph_key),
+            ("columns.model_morph_key", &columns.model_morph_key),
+            ("columns.target_morph_key", &columns.target_morph_key),
             (
-                "columns.organisation_foreign_key",
-                &self.columns.organisation_foreign_key,
+                "upgrade.organisation_column",
+                &self.upgrade.organisation_column,
             ),
         ]
     }

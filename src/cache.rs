@@ -1,65 +1,154 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use laravel::db::{self, Connection};
 use laravel::http::{Next, Request, Response, middleware};
+use tokio::sync::OnceCell;
 
+use crate::config::PbacConfig;
 use crate::decision::Decision;
 use crate::models::Permission;
+use crate::policy_store::StoredPolicy;
 
-/// What one request has already looked up. A miss is cached as well: an ability with no
-/// permission row is asked about on every policy check, and each would otherwise query again.
 #[derive(Default)]
-struct Cache {
-    permissions: HashMap<String, Option<Permission>>,
+struct Cache(Vec<(Connection, ConnectionCache)>);
+
+type EntryList = Arc<[StoredPolicy]>;
+type EntryCell = Arc<OnceCell<EntryList>>;
+
+#[derive(Default)]
+struct ConnectionCache {
+    permissions: HashMap<String, HashMap<String, Option<Permission>>>,
     decisions: HashMap<String, Option<Decision>>,
+    policy_entries: HashMap<[String; 3], EntryCell>,
+}
+
+impl Cache {
+    fn for_connection(&mut self, connection: &Connection) -> &mut ConnectionCache {
+        // Handles to one connection borrow the same configuration. A connection replaced under
+        // the same name must not inherit the previous database's authorization data.
+        let index = self
+            .0
+            .iter()
+            .position(|(known, _)| std::ptr::eq(known.configuration(), connection.configuration()))
+            .unwrap_or_else(|| {
+                self.0
+                    .push((connection.clone(), ConnectionCache::default()));
+                self.0.len() - 1
+            });
+        &mut self.0[index].1
+    }
 }
 
 tokio::task_local! {
     static CACHE: RefCell<Cache>;
 }
 
-/// Run `future` with its own decision and permission cache.
+/// Whether the task is inside a database transaction. What a transaction reads may be rolled
+/// back, so nothing read there is remembered, and what was remembered before is not what the
+/// transaction sees.
+///
+/// The framework has no question for this, but it answers it: work registered to run after the
+/// commit runs at once outside a transaction, and waits inside one.
+async fn in_transaction() -> bool {
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&ran);
+    let registered = laravel::db::after_commit(move || async move {
+        flag.store(true, Ordering::Relaxed);
+        Ok(())
+    })
+    .await;
+    registered.is_err() || !ran.load(Ordering::Relaxed)
+}
+
+/// Run `future` with its own role decision, permission and policy entry cache.
 ///
 /// The provider's middleware wraps every request in one. Wrap a queued job or a command in it too
-/// when it checks many abilities. Outside a cache, every check queries the database.
+/// when it checks many abilities. Outside a cache, and inside a database transaction, every check
+/// queries the database.
 pub async fn cached<F: Future>(future: F) -> F::Output {
     CACHE.scope(RefCell::default(), future).await
 }
 
 /// Forget everything the current cache holds. Every write to roles, permissions, grants or
-/// assignments calls it, so a check after a write never sees the state before it.
+/// assignments or policy entries calls it, so a check after a write sees the change.
 pub fn forget_cached() {
     let _ = CACHE.try_with(|cache| *cache.borrow_mut() = Cache::default());
 }
 
-pub(crate) fn permission(name: &str) -> Option<Option<Permission>> {
+async fn with_cache<T>(
+    connection: &Connection,
+    use_cache: impl FnOnce(&mut ConnectionCache) -> T,
+) -> Option<T> {
+    if CACHE.try_with(|_| ()).is_err() || in_transaction().await {
+        return None;
+    }
     CACHE
-        .try_with(|cache| cache.borrow().permissions.get(name).cloned())
+        .try_with(|cache| use_cache(cache.borrow_mut().for_connection(connection)))
         .ok()
-        .flatten()
 }
 
-pub(crate) fn remember_permission(name: &str, permission: Option<&Permission>) {
-    let _ = CACHE.try_with(|cache| {
+pub(crate) async fn permission(
+    connection: &Connection,
+    table: &str,
+    name: &str,
+) -> Option<Option<Permission>> {
+    with_cache(connection, |cache| {
+        cache.permissions.get(table)?.get(name).cloned()
+    })
+    .await
+    .flatten()
+}
+
+pub(crate) async fn remember_permission(
+    connection: &Connection,
+    table: &str,
+    name: &str,
+    permission: Option<&Permission>,
+) {
+    with_cache(connection, |cache| {
         cache
-            .borrow_mut()
             .permissions
+            .entry(table.to_owned())
+            .or_default()
             .insert(name.to_owned(), permission.cloned());
-    });
+    })
+    .await;
 }
 
-pub(crate) fn decision(key: &str) -> Option<Option<Decision>> {
-    CACHE
-        .try_with(|cache| cache.borrow().decisions.get(key).cloned())
-        .ok()
-        .flatten()
+pub(crate) async fn decision(key: &str) -> Option<Option<Decision>> {
+    with_cache(&db::default_connection().ok()?, |cache| {
+        cache.decisions.get(key).cloned()
+    })
+    .await
+    .flatten()
 }
 
-pub(crate) fn remember_decision(key: String, decision: Option<&Decision>) {
-    let _ = CACHE.try_with(|cache| {
-        cache.borrow_mut().decisions.insert(key, decision.cloned());
-    });
+pub(crate) async fn remember_decision(key: String, decision: Option<&Decision>) {
+    if let Ok(connection) = db::default_connection() {
+        with_cache(&connection, |cache| {
+            cache.decisions.insert(key, decision.cloned())
+        })
+        .await;
+    }
+}
+
+pub(crate) async fn policy_entries(
+    connection: &Connection,
+    config: &PbacConfig,
+) -> Option<EntryCell> {
+    with_cache(connection, |cache| {
+        let tables = [
+            config.tables.policies.clone(),
+            config.tables.policy_has_permissions.clone(),
+            config.columns.permission_pivot_key.clone(),
+        ];
+        Arc::clone(cache.policy_entries.entry(tables).or_default())
+    })
+    .await
 }
 
 /// Gives each request its own cache. [`PbacServiceProvider`](crate::PbacServiceProvider) adds it

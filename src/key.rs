@@ -1,11 +1,11 @@
 use std::fmt;
 
-use laravel::db::{AnyRow, Decode, Nullable, Value};
+use laravel::db::{Decode, Nullable, Row, Value};
 use laravel::str::{Ulid, Uuid};
 
 use crate::config::KeyType;
 
-/// A role, permission or organisation key: an integer, or a UUID or ULID as text.
+/// A role or permission key: an integer, or a UUID or ULID as text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Int(i64),
@@ -24,9 +24,15 @@ impl Key {
 
     /// Parse a key typed on the command line.
     pub(crate) fn parse(text: &str, kind: KeyType) -> Self {
-        match (kind, text.parse()) {
-            (KeyType::Id, Ok(id)) => Self::Int(id),
-            _ => Self::Text(text.to_owned()),
+        let fallback = |_| Self::Text(text.to_owned());
+        match kind {
+            KeyType::Id => text.parse().map_or_else(fallback, Self::Int),
+            KeyType::Uuid => text
+                .parse::<Uuid>()
+                .map_or_else(|_| Self::from(text), Self::from),
+            KeyType::Ulid => text
+                .parse::<Ulid>()
+                .map_or_else(|_| Self::from(text), Self::from),
         }
     }
 
@@ -54,6 +60,15 @@ impl Key {
             (None, KeyType::Id) => Value::BigInteger(None),
             (None, KeyType::Uuid) => Value::Uuid(None),
             (None, KeyType::Ulid) => Value::Ulid(None),
+        }
+    }
+}
+
+impl serde::Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Int(id) => serializer.serialize_i64(*id),
+            Self::Text(text) => serializer.serialize_str(text),
         }
     }
 }
@@ -104,12 +119,16 @@ impl From<Ulid> for Key {
 }
 
 impl Decode for Key {
-    fn decode(row: &AnyRow, index: usize) -> laravel::Result<Self> {
+    fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         if let Ok(id) = i64::decode(row, index) {
             return Ok(Self::Int(id));
         }
         if let Ok(text) = String::decode(row, index) {
             return Ok(Self::Text(text));
+        }
+        // MySQL stores exact-match text keys in VARBINARY columns.
+        if let Ok(bytes) = Vec::<u8>::decode(row, index) {
+            return Ok(Self::Text(String::from_utf8(bytes)?));
         }
         if let Ok(uuid) = Uuid::decode(row, index) {
             return Ok(uuid.into());
