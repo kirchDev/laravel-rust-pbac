@@ -11,7 +11,9 @@
 [![MSRV](https://img.shields.io/crates/msrv/laravel-rust-pbac?style=flat-square&color=dea584)](https://crates.io/crates/laravel-rust-pbac)
 [![License: MIT](https://img.shields.io/crates/l/laravel-rust-pbac.svg?style=flat-square&color=10b981)](LICENSE)
 
-**[📚 Documentation](https://laravel-pbac.duxt.page/rust)** · Also for [Laravel](https://github.com/kirchDev/laravel-pbac) and [Laravel for Go](https://github.com/kirchDev/laravel-go-pbac)
+**[📚 Documentation](https://laravel-pbac.duxt.page/rust)**
+
+Also for [Laravel](https://github.com/kirchDev/laravel-pbac) and [Laravel for Go](https://github.com/kirchDev/laravel-go-pbac)
 
 </div>
 
@@ -30,7 +32,7 @@ assert!(pbac.allows(&user, "posts.update", None).await?);
 
 That's it. A role, a permission and a check, scoped globally or to any organisation, team or record.
 
-## 📦 Installation
+## 📦 Install & run
 
 Requires Laravel for Rust 0.3.
 
