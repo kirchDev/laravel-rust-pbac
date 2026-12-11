@@ -51,4 +51,4 @@ assert!(!with_contexts([&web], pbac.allows(&dana, "repositories.write", Some(in_
 ::page-cards
 ::
 
-Next, [install it](/getting-started/installation), then go through the [first check](/getting-started/first-check).
+Next, [install it](/getting-started/installation), then go through the [first check](/getting-started/first-run).
