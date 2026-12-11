@@ -1,5 +1,7 @@
 # Contributing to laravel-rust-pbac
 
+This page is the short version. How the code is laid out, how the website is built and how a release is made are in the [contributing docs](https://laravel-pbac.duxt.page/rust/contributing).
+
 ## Code of Conduct
 
 This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
@@ -36,7 +38,7 @@ cargo test
 
 ## Releases
 
-release-please on `main` turns `feat:`/`fix:` commits into a release PR; merging it tags the release, and the release workflow publishes the crate to crates.io.
+release-please on `main` turns `feat:`/`fix:` commits into a release PR; merging it tags the release, and the release workflow publishes the crate to crates.io. See [Releases](https://laravel-pbac.duxt.page/rust/contributing/releases).
 
 ## Agent instructions
 
