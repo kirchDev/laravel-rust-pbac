@@ -48,7 +48,11 @@ assert!(!with_contexts([&web], pbac.allows(&dana, "repositories.write", Some(in_
 - **It does not grant permissions to users directly.** Every permission comes through a role or a policy.
 - **It does not replace your own policies.** By default, an ability without a permission row returns `None` from `Pbac::access`, and your Laravel for Rust policy decides.
 
+## Compare it with other packages
+
+laravel-rust-pbac adds stored roles, permissions and decision traces to Laravel for Rust's policies. See how it [compares with Laravel for Rust policies on their own, Casbin and Cedar](/getting-started/comparison).
+
 ::page-cards
 ::
 
-Next, [install it](/getting-started/installation), then go through the [first check](/getting-started/first-check).
+Next, [install it](/getting-started/installation), then go through the [first check](/getting-started/first-run).

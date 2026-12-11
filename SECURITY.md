@@ -56,7 +56,7 @@ Out of scope:
 
 ## Credit
 
-Reporters who follow this process responsibly are credited in the [CHANGELOG](CHANGELOG.md) and the corresponding GitHub Security Advisory, unless they prefer to remain anonymous.
+Reporters who follow this process responsibly are credited in the [release notes](https://github.com/kirchDev/laravel-rust-pbac/releases) and the corresponding GitHub Security Advisory, unless they prefer to remain anonymous.
 
 ---
 
