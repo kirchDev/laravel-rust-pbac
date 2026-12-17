@@ -3,6 +3,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use laravel::config::Section;
+use laravel::db::{self, Connection};
 
 use crate::access_policy::AccessPolicy;
 use crate::conditions::PermissionConditions;
@@ -21,6 +22,9 @@ use crate::holders::HolderModels;
 /// Table names, column names and key types shape the migrations, so set them before migrating.
 #[derive(Clone, Debug, Section)]
 pub struct PbacConfig {
+    /// Connection that owns the PBAC tables. `None` uses the application's default.
+    #[env("PBAC_CONNECTION")]
+    pub connection: Option<String>,
     pub tables: Tables,
     pub columns: Columns,
     pub keys: Keys,
@@ -174,6 +178,13 @@ impl fmt::Display for LogOn {
 }
 
 impl PbacConfig {
+    pub(crate) fn connection(&self) -> laravel::Result<Connection> {
+        match self.connection.as_deref() {
+            Some(name) => db::connection(name),
+            None => db::default_connection(),
+        }
+    }
+
     pub(crate) fn policy_pivot_key(&self) -> &'static str {
         if self
             .columns

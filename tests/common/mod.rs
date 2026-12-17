@@ -256,3 +256,43 @@ pub async fn check_twice() -> laravel::Result<String> {
     let after = pbac.allows(&user, "posts.edit", None).await?;
     Ok(format!("{before} {after}"))
 }
+
+pub fn with_record_access() -> Application {
+    configure_with(|config| {
+        config.holder_models.register::<Organisation>(None);
+        register_permission_conditions(config);
+        config.policies.insert(
+            "deny-abigail".to_owned(),
+            laravel_pbac::AccessPolicy::new(|check| {
+                let target = check.target.and_then(laravel_pbac::Target::record::<Post>);
+                Ok(target.filter(|post| post.user_id == 2).map(|_| false))
+            }),
+        );
+    })
+    .create()
+}
+
+pub fn with_runtime_replica() -> Application {
+    unmigrated()
+        .with_config(|config, _| {
+            let mut connection = memory();
+            connection.read = Some(laravel::config::database::Endpoint::new("sqlite::memory:"));
+            connection.sticky = false;
+            config.database.add_connection("primary", connection);
+        })
+        .create()
+}
+
+pub fn with_named_runtime() -> Application {
+    changing(
+        unmigrated().with_config(|config, _| {
+            config.database.add_connection("access", memory());
+        }),
+        |config| config.connection = Some("access".to_owned()),
+    )
+    .create()
+}
+
+pub fn with_uuid_targets() -> Application {
+    configure_with(|config| config.keys.target_morph = KeyType::Uuid).create()
+}

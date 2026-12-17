@@ -1,0 +1,33 @@
+# Bumpthis discovers both root manifests by name and updates the crate in Cargo.lock.
+tag-template = "v{version}"
+breaking-as-minor-before-one = true
+feature-as-patch-before-one = false
+integration-branches = ["dev"]
+changelog-commit-links = true
+changelog-issue-references = true
+changelog-pull-request-references = true
+
+changelog-sections = [
+  { type = "breaking", section = "⚠ BREAKING CHANGES" },
+  { type = "feat", section = "Features" },
+  { type = "fix", section = "Bug Fixes" },
+  { type = "perf", section = "Performance" },
+  { type = "revert", section = "Reverts" },
+  { type = "docs", section = "Documentation" },
+  { type = "refactor", section = "Refactor" },
+  { type = "test", section = "Tests", hidden = true },
+  { type = "build", section = "Build", hidden = true },
+  { type = "ci", section = "CI", hidden = true },
+  { type = "chore", section = "Chores", hidden = true }
+]
+
+[type-bumps]
+feat = "minor"
+fix = "patch"
+perf = "patch"
+revert = "patch"
+docs = "patch"
+refactor = "patch"
+
+[changelog-files]
+"." = "CHANGELOG.md"

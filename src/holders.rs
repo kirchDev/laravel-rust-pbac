@@ -1,14 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use laravel::db::{self, col};
+use laravel::db::{self, AssertSqlSafe, Connection, IntoExpr, col};
 use laravel::event::{Dispatcher, Event};
 use laravel::model::{Deleted, Model};
 
 use crate::config::KeyType;
 use crate::context::Context;
 use crate::has_roles::cleanup_model;
-use crate::key::Key;
+use crate::key::morph_key;
 use crate::models::settings;
+use crate::query::{BINDING_BUDGET, text_key};
+use crate::target::Target;
 
 /// Model types eligible for role inheritance and automatic access cleanup on deletion.
 #[derive(Clone, Debug, Default)]
@@ -28,7 +30,7 @@ struct HolderModel {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Holder {
     pub morph: String,
-    pub key: Key,
+    pub key: String,
 }
 
 impl HolderModels {
@@ -53,33 +55,69 @@ impl HolderModels {
         }
     }
 
-    pub(crate) async fn is_live(
-        &self,
-        holder: &Holder,
-        key_type: KeyType,
-    ) -> laravel::Result<bool> {
-        let Some(model) = self.models.get(holder.morph.as_str()) else {
-            return Ok(false);
-        };
-        let connection = match model.connection {
-            Some(connection) => db::connection(connection)?,
-            None => db::default_connection()?,
-        };
-        let key_column = format!("holder.{}", model.key);
-        // A read replica can still have the row after the model was deleted.
-        let key = connection
-            .table(format!("{} as holder", model.table))
-            .use_write_connection()
-            .filter(col(&key_column).eq(holder.key.bind(key_type)))
-            .filter(
+    pub(crate) fn morphs(&self, connection: &Connection) -> Vec<&'static str> {
+        self.models
+            .iter()
+            .filter(|(_, model)| {
                 model
-                    .soft_delete_column
-                    .map(|column| col(format!("holder.{column}")).is_null()),
-            )
-            .value::<Key>(key_column)
-            .await?;
-        // A host table may use a collation that equates different spellings of a key.
-        Ok(key.is_some_and(|key| key.to_string() == holder.key.to_string()))
+                    .connection
+                    .is_none_or(|name| name == connection.name())
+            })
+            .map(|(&morph, _)| morph)
+            .collect()
+    }
+
+    pub(crate) async fn live(
+        &self,
+        connection: &Connection,
+        holders: &HashSet<Holder>,
+        kind: KeyType,
+    ) -> laravel::Result<HashSet<Holder>> {
+        let mut by_type = BTreeMap::<&str, Vec<&str>>::new();
+        for holder in holders {
+            by_type.entry(&holder.morph).or_default().push(&holder.key);
+        }
+        let mut live = HashSet::new();
+        for (morph, keys) in by_type {
+            let Some(model) = self.models.get(morph) else {
+                continue;
+            };
+            if model
+                .connection
+                .is_some_and(|name| name != connection.name())
+            {
+                continue;
+            }
+            // The host model can store its key with a different type from the pivot.
+            let cast = text_key(connection.driver(), "holder", model.key);
+            let expression = db::raw!(AssertSqlSafe(cast)).into_expr();
+            let query = connection
+                .table(format!("{} as holder", model.table))
+                .use_write_connection()
+                .filter(
+                    model
+                        .soft_delete_column
+                        .map(|column| col(format!("holder.{column}")).is_null()),
+                );
+            for chunk in keys.chunks(BINDING_BUDGET) {
+                let found = query
+                    .clone()
+                    .filter(expression.clone().is_in(chunk.to_vec()))
+                    .pluck::<String>(expression.clone())
+                    .await?;
+                for key in found {
+                    if morph_key(&key, kind, connection.driver()).is_some()
+                        && chunk.contains(&key.as_str())
+                    {
+                        live.insert(Holder {
+                            morph: morph.to_owned(),
+                            key,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(live)
     }
 }
 
@@ -88,5 +126,9 @@ fn listen_for_deletion<M: Model>(events: &mut Dispatcher) {
 }
 
 async fn deleted<M: Model>(event: Event<Deleted<M>>) -> laravel::Result<()> {
-    cleanup_model(&Context::of(&event.model), &settings()).await
+    let config = settings();
+    if Target::identity_of(&event.model).matches_connection(&config.connection()?) {
+        cleanup_model(&Context::of(&event.model), &config).await?;
+    }
+    Ok(())
 }

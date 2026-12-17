@@ -3,7 +3,6 @@ use laravel::console::{Console, clap, command};
 use crate::context::{Context, Place, describe};
 use crate::error::PbacError;
 use crate::has_roles::{self, RoleAssignment};
-use crate::key::Key;
 use crate::models::{RoleRef, settings};
 use crate::pbac::Pbac;
 use crate::target::Target;
@@ -180,19 +179,15 @@ async fn change(
     let morph = arguments
         .morph
         .unwrap_or_else(|| config.default_morph.clone());
-    let actor = Target::from_key(
-        morph,
-        &Key::parse(&arguments.identifier, config.keys.model_morph),
-        config.keys.model_morph,
-    );
+    let actor = Target::new(morph, arguments.identifier);
 
     let role = match arguments.only_for_role {
         Some(limit) => RoleAssignment::only_for(arguments.role, limit),
         None => RoleAssignment::from(RoleRef::Name(arguments.role)),
     };
     let changed = match change {
-        Change::Assign => has_roles::assign(actor.clone(), role, place).await,
-        Change::Revoke => has_roles::remove(actor.clone(), role, place).await,
+        Change::Assign => has_roles::assign(actor.clone(), role, place, None).await,
+        Change::Revoke => has_roles::remove(actor.clone(), role, place, None).await,
     };
     if let Err(error) = changed {
         return fail(console, error);

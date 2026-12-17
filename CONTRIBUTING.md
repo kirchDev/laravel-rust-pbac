@@ -31,14 +31,16 @@ cargo test
 ## Branching & PRs
 
 1. Branch off `dev` and target `dev`; `main` only receives promotions.
-2. Conventional Commits, enforced by commitlint. Breaking changes: `feat!:` or a `BREAKING CHANGE:` footer.
+2. Sign commits to `dev` and use Conventional Commits. Commitlint enforces the format. Mark breaking changes with `feat!:` or a `BREAKING CHANGE:` footer.
 3. One concern per PR.
 4. Code changes need tests: a regression test for a fix, the happy path plus an edge case for a feature.
 5. Changing a default means updating the README, the `PbacConfig` docs and, where it applies, the migration.
 
+Every `Partly` comparison rating needs a short hover note explaining the limitation. Verify the rating against project documentation or code. See the [comparison page rules](https://laravel-pbac.duxt.page/php/contributing/website#comparison-pages).
+
 ## Releases
 
-release-please on `main` turns `feat:`/`fix:` commits into a release PR; merging it tags the release, and the release workflow publishes the crate to crates.io. See [Releases](https://laravel-pbac.duxt.page/rust/contributing/releases).
+bumpthis prepares the Release App-signed pull request on `main`. Review the version and changelog, verify the signature and checks, then merge with a merge commit. If publication fails, rerun the original release-merge workflow. See [Releases](https://laravel-pbac.duxt.page/rust/contributing/releases).
 
 ## Agent instructions
 
