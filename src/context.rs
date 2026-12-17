@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 use std::future::Future;
 
@@ -5,7 +6,7 @@ use laravel::db::Value;
 use laravel::model::Model;
 
 use crate::error::PbacError;
-use crate::target::{Attributes, attribute, attributes};
+use crate::target::{Attributes, Target, attribute, attributes};
 
 /// The model a role belongs to: an organisation, a team, a project.
 ///
@@ -130,22 +131,23 @@ pub async fn with_contexts<T, F>(
 where
     F: Future<Output = laravel::Result<T>>,
 {
-    let mut active: Vec<ActiveContext> = Vec::new();
+    let mut active: BTreeMap<Context, ActiveContext> = BTreeMap::new();
     for entry in contexts {
         let entry = entry.into();
-        match active.iter().find(|known| known.context == entry.context) {
-            Some(known) if known.columns != entry.columns => {
+        match active.entry(entry.context.clone()) {
+            Entry::Occupied(known) if known.get().columns != entry.columns => {
                 return Err(PbacError::ConflictingContexts {
                     context: entry.context.to_string(),
                 }
                 .into());
             }
-            Some(_) => {}
-            None => active.push(entry),
+            Entry::Occupied(_) => {}
+            Entry::Vacant(slot) => {
+                slot.insert(entry);
+            }
         }
     }
-    active.sort_by(|left, right| left.context.cmp(&right.context));
-    CONTEXTS.scope(active, future).await
+    CONTEXTS.scope(active.into_values().collect(), future).await
 }
 
 /// Run `future` with no active context, so only global roles apply.
@@ -164,6 +166,21 @@ pub(crate) fn effective(record: Option<&[Context]>) -> Vec<Context> {
             .filter(|context| named.contains(context))
             .collect(),
     }
+}
+
+pub(crate) fn effective_for(target: Option<&Target>, active: &[Context]) -> Vec<Context> {
+    let named = target.and_then(Target::contexts);
+    let identity = target.and_then(Target::identity);
+    active
+        .iter()
+        .filter(|context| match named {
+            Some(named) => named.binary_search(context).is_ok(),
+            None => {
+                identity.is_none_or(|(morph, id)| context.morph() != morph || context.id() == id)
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 /// Where a role call looks for its role and changes assignments: among the global roles, or among

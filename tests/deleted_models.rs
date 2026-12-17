@@ -135,7 +135,7 @@ async fn destroying_a_registered_context_removes_only_its_roles_and_policies(
     assert_eq!(Role::find(&surviving.id).await?, Some(surviving));
     assert_eq!(Role::find(&other_role.id).await?, Some(other_role));
     assert!(Permission::find_by_name("posts.publish").await?.is_some());
-    assert!(pbac.allows(&user, "posts.view", Some(target)).await?);
+    assert!(!pbac.allows(&user, "posts.view", Some(target)).await?);
     let remaining = policies.entries().await?;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, survivor);

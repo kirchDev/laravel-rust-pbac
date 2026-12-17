@@ -40,15 +40,19 @@ Requires Laravel for Rust 0.3.
 cargo add laravel-rust-pbac
 ```
 
-Register the provider and run the migrations. The [installation guide](https://laravel-pbac.duxt.page/rust/getting-started/installation) picks the database driver and sets up the schema.
+Register the provider and choose the driver, table names and key types before the first migration. The [installation guide](https://laravel-pbac.duxt.page/rust/getting-started/installation) shows the setup. Continue with the [first check](https://laravel-pbac.duxt.page/rust/getting-started/first-run).
 
 ## 🤝 Contributing
 
 Target `dev` and use Conventional Commits; setup and checks are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## 🎨 Branding
+
+The shared documentation site uses the PBAC shield and key with lettering set in Geist Bold. See the [shared brand assets and rebuild instructions](https://laravel-pbac.duxt.page/php/contributing/branding).
+
 ## 🛣️ Versioning
 
-[Semantic Versioning](https://semver.org/) via [release-please](https://github.com/googleapis/release-please) — see the [release notes](https://github.com/kirchDev/laravel-rust-pbac/releases).
+This crate follows [Semantic Versioning](https://semver.org/). bumpthis prepares signed release pull requests. See [CHANGELOG.md](CHANGELOG.md), the [GitHub releases](https://github.com/kirchDev/laravel-rust-pbac/releases) and the [release workflow guide](https://laravel-pbac.duxt.page/rust/contributing/releases).
 
 ## 📄 License
 

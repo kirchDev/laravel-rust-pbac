@@ -3,6 +3,11 @@ use laravel::errors::Status;
 /// The errors the package's own operations return, each with its HTTP status.
 #[derive(Debug, thiserror::Error, Status)]
 pub enum PbacError {
+    /// A login did not resolve to an identifiable, stored model.
+    #[error("The login did not resolve to a stored PBAC actor.")]
+    #[status(403)]
+    ActorResolutionFailed,
+
     /// A role call left its place open while no context was active. The call never falls back
     /// to global roles, so this is a bug in the calling code.
     #[error("No active context. Name a context or pass Place::Global.")]
@@ -69,6 +74,10 @@ pub enum PbacError {
     #[status(404)]
     PolicyPermissionNotFound { name: String },
 
+    #[error("Permission ID [{id}] cannot be stored exactly in a policy link.")]
+    #[status(422)]
+    InvalidPolicyPermissionId { id: String },
+
     #[error("Invalid policy entry ID [{id}].")]
     #[status(422)]
     InvalidPolicyId { id: String },
@@ -132,4 +141,34 @@ pub enum PbacError {
         column: String,
         parent: String,
     },
+
+    /// The holder's identity cannot be stored exactly in the assignment table.
+    #[error("Invalid PBAC holder key [{holder}].")]
+    #[status(422)]
+    InvalidHolderKey { holder: String },
+
+    /// The target's identity cannot be stored exactly in the grant table.
+    #[error("Invalid PBAC target key [{target}].")]
+    #[status(422)]
+    InvalidTargetKey { target: String },
+
+    /// A typed holder is missing from its model table.
+    #[error("PBAC holder [{holder}] could not be found.")]
+    #[status(404)]
+    HolderNotFound { holder: String },
+
+    /// The holder is stored on a different connection from its assignments.
+    #[error("PBAC holder [{holder}] must use the PBAC connection.")]
+    #[status(422)]
+    HolderConnectionMismatch { holder: String },
+
+    /// The role was obtained from a different PBAC connection.
+    #[error("Role [{role}] must use the PBAC connection.")]
+    #[status(422)]
+    RoleConnectionMismatch { role: String },
+
+    /// An existing PBAC primary key cannot be bound with the configured key type.
+    #[error("Invalid PBAC primary key [{key}].")]
+    #[status(422)]
+    InvalidPrimaryKey { key: String },
 }

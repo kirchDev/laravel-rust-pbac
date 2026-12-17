@@ -7,7 +7,16 @@ A Rust **library crate**, not an app: policy-based access control for [Laravel f
 - `cargo test`, `cargo fmt --all` (`--check` in CI), `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check`.
 - `pnpm check` / `check:fix` — oxlint + oxfmt over JS, JSON, YAML and Markdown, the TypeScript typecheck, and the permission-policy parity check.
 - The gate is `verify` in `.tituskirch-skills.json`.
-- Conventional Commits, enforced by commitlint. Never `--no-verify` unless asked. release-please cuts releases on `main`, and the release publishes to crates.io.
+- Conventional Commits, enforced by commitlint. Never `--no-verify` unless asked.
+- `dev` accepts signed commits only. Keep commit signing enabled. If signing fails, stop and report it.
+- bumpthis uses `bumpthis.toml` to prepare a signed release PR for `main`. Merging it starts the GitHub release and the crates.io publish job.
+- Leave the version fields in `Cargo.toml`, `Cargo.lock` and `package.json`, and entries in `CHANGELOG.md`, to the release PR. The release-owned files check uses the legacy release-please JSON files to protect the crate's lockfile entry while allowing dependency updates.
+- The shared website is built and deployed from the PHP repository. This repository provides the Rust documentation under `docs/`.
+
+## Comparison pages
+
+- Explain every `Partly` rating with a short hover note and verify the limitation against the project's documentation or code. Add a note to a `Yes` or `No` rating when the rating could otherwise mislead.
+- Keep source links out of rating cells and hover notes. State the review date once in the introduction, use a heading and table for each area, and omit rows you cannot verify.
 
 ## Architecture
 

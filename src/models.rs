@@ -1,18 +1,31 @@
 use std::fmt;
 
-use laravel::db::{self, Builder, Condition, Connection, FromRow, IntoExpr, Row, Values, col};
+use laravel::db::{self, Builder, Condition, Connection, FromRow, Row, Value, Values, col};
 
 use crate::cache;
 use crate::config::PbacConfig;
 use crate::context::{Context, Place, describe};
 use crate::error::PbacError;
-use crate::key::Key;
+use crate::key::{Key, morph_key};
 use crate::target::Target;
 
 /// The package config the application set up. Roles and permissions read their table and column
 /// names from it, which a `#[model]` can't do because its table name is fixed at compile time.
 pub(crate) fn settings() -> PbacConfig {
     laravel::config().section::<PbacConfig>().clone()
+}
+
+pub(crate) fn primary_key(
+    id: &Key,
+    connection: &Connection,
+    config: &PbacConfig,
+) -> laravel::Result<Value<'static>> {
+    morph_key(&id.to_string(), config.keys.primary, connection.driver()).ok_or_else(|| {
+        PbacError::InvalidPrimaryKey {
+            key: id.to_string(),
+        }
+        .into()
+    })
 }
 
 /// A role. It is global, or it belongs to one model — its context — for as long as it exists.
@@ -22,13 +35,35 @@ pub struct Role {
     /// The model the role belongs to, `None` for a global role.
     pub context: Option<Context>,
     pub name: String,
+    connection: Option<RoleConnection>,
 }
+
+#[derive(Clone, Debug)]
+struct RoleConnection(Connection);
+
+impl PartialEq for RoleConnection {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0.configuration(), other.0.configuration())
+    }
+}
+
+impl Eq for RoleConnection {}
 
 /// A role as a role call names it: by name or by key. Either is looked up in the call's place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoleRef {
     Name(String),
     Id(Key),
+    Model(Role),
+}
+
+impl RoleRef {
+    pub(crate) fn require_connection(&self, connection: &Connection) -> laravel::Result<()> {
+        if let Self::Model(role) = self {
+            role.require_connection(connection)?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Display for RoleRef {
@@ -36,6 +71,7 @@ impl fmt::Display for RoleRef {
         match self {
             Self::Name(name) => f.write_str(name),
             Self::Id(id) => write!(f, "{id}"),
+            Self::Model(role) => write!(f, "{}", role.id),
         }
     }
 }
@@ -72,13 +108,13 @@ impl From<&Key> for RoleRef {
 
 impl From<Role> for RoleRef {
     fn from(role: Role) -> Self {
-        Self::Id(role.id)
+        Self::Model(role)
     }
 }
 
 impl From<&Role> for RoleRef {
     fn from(role: &Role) -> Self {
-        Self::Id(role.id.clone())
+        Self::Model(role.clone())
     }
 }
 
@@ -97,6 +133,7 @@ impl FromRow for Role {
             id: row.try_get("id")?,
             context: morph.zip(id).map(|(morph, id)| Context::new(morph, id)),
             name: row.try_get("name")?,
+            connection: None,
         })
     }
 }
@@ -112,18 +149,29 @@ impl FromRow for Permission {
 
 /// Insert `row` into `table` and return the new row's key: the generated UUID or ULID, or the
 /// key the database assigned.
-async fn insert(table: &str, row: Values, config: &PbacConfig) -> laravel::Result<Key> {
+async fn insert(
+    connection: &Connection,
+    table: &str,
+    row: Values,
+    config: &PbacConfig,
+) -> laravel::Result<Key> {
     let now = laravel::now();
     let row = row.set("created_at", now.clone()).set("updated_at", now);
-    match Key::generate(config.keys.primary) {
-        Some(key) => {
-            db::table(table)
-                .insert(row.set("id", key.bind(config.keys.primary)))
-                .await?;
-            Ok(key)
-        }
-        None => Ok(Key::Int(db::table(table).insert_get_id(row, "id").await?)),
-    }
+    // Keep an enclosing transaction usable after a failed insert.
+    connection
+        .transaction(async |_| {
+            let query = connection.table(table);
+            match Key::generate(config.keys.primary) {
+                Some(key) => {
+                    query
+                        .insert(row.set("id", key.bind(config.keys.primary)))
+                        .await?;
+                    Ok(key)
+                }
+                None => Ok(Key::Int(query.insert_get_id(row, "id").await?)),
+            }
+        })
+        .await
 }
 
 impl Permission {
@@ -133,7 +181,8 @@ impl Permission {
     ///
     /// Fails when the query fails.
     pub async fn find_by_name(name: &str) -> laravel::Result<Option<Self>> {
-        Self::find_on(&db::default_connection()?, &settings(), name).await
+        let config = settings();
+        Self::find_on(&config.connection()?, &config, name).await
     }
 
     pub(crate) async fn find_on(
@@ -145,14 +194,16 @@ impl Permission {
         if let Some(permission) = cache::permission(connection, table, name).await {
             return Ok(permission);
         }
+        let generation = cache::generation();
         let permission = connection
             .table(table.as_str())
             .use_write_connection()
             .select(["id", "name"])
             .filter(col("name").eq(name))
             .first::<Self>()
-            .await?;
-        cache::remember_permission(connection, table, name, permission.as_ref()).await;
+            .await?
+            .filter(|permission| permission.name == name);
+        cache::remember_permission(connection, table, name, permission.as_ref(), generation).await;
         Ok(permission)
     }
 
@@ -162,16 +213,37 @@ impl Permission {
     ///
     /// Fails when a query fails.
     pub async fn find_or_create(name: &str) -> laravel::Result<Self> {
-        if let Some(permission) = Self::find_by_name(name).await? {
+        let config = settings();
+        Self::find_or_create_on(&config.connection()?, &config, name).await
+    }
+
+    async fn find_or_create_on(
+        connection: &Connection,
+        config: &PbacConfig,
+        name: &str,
+    ) -> laravel::Result<Self> {
+        if let Some(permission) = Self::find_on(connection, config, name).await? {
             return Ok(permission);
         }
-        let config = settings();
-        let id = insert(
-            &config.tables.permissions,
-            Values::new().set("name", name.to_owned()),
-            &config,
-        )
-        .await?;
+        let table = config.tables.permissions.as_str();
+        let id = match insert(connection, table, Values::new().set("name", name), config).await {
+            Ok(id) => id,
+            Err(error) if db::is_unique_violation(&error) => {
+                // A locking read sees the winning row even in a MySQL repeatable-read transaction.
+                let permission = connection
+                    .table(table)
+                    .select(["id", "name"])
+                    .filter(col("name").eq(name))
+                    .shared_lock()
+                    .first::<Self>()
+                    .await?
+                    .filter(|permission| permission.name == name)
+                    .ok_or(error)?;
+                cache::forget_cached();
+                return Ok(permission);
+            }
+            Err(error) => return Err(error),
+        };
         cache::forget_cached();
         Ok(Self {
             id,
@@ -197,9 +269,33 @@ pub(crate) fn in_context(table: &str, context: Option<&Context>) -> Condition {
 }
 
 impl Role {
-    fn query(config: &PbacConfig) -> Builder {
+    pub(crate) fn on_connection(mut self, connection: &Connection) -> Self {
+        self.connection = Some(RoleConnection(connection.clone()));
+        self
+    }
+
+    fn matches_connection(&self, connection: &Connection) -> bool {
+        self.connection.as_ref().is_some_and(|origin| {
+            std::ptr::eq(origin.0.configuration(), connection.configuration())
+        })
+    }
+
+    fn require_connection(&self, connection: &Connection) -> laravel::Result<()> {
+        if self.matches_connection(connection) {
+            return Ok(());
+        }
+        Err(PbacError::RoleConnectionMismatch {
+            role: self.id.to_string(),
+        }
+        .into())
+    }
+
+    fn query(connection: &Connection, config: &PbacConfig) -> Builder {
         let roles = config.tables.roles.as_str();
-        db::table(roles).select(role_columns(roles))
+        connection
+            .table(roles)
+            .use_write_connection()
+            .select(role_columns(roles))
     }
 
     async fn find_in(
@@ -207,13 +303,42 @@ impl Role {
         context: Option<&Context>,
         config: &PbacConfig,
     ) -> laravel::Result<Option<Self>> {
-        let query = Self::query(config).filter(in_context(&config.tables.roles, context));
-        match role {
-            RoleRef::Name(name) => query.filter(col("name").eq(name.clone())),
-            RoleRef::Id(id) => query.filter(col("id").eq(id.bind(config.keys.primary))),
-        }
-        .first()
-        .await
+        let connection = config.connection()?;
+        let query =
+            Self::query(&connection, config).filter(in_context(&config.tables.roles, context));
+        Ok(Self::find_from(query, role, &connection, config)
+            .await?
+            .filter(|role| role.context.as_ref() == context))
+    }
+
+    async fn find_from(
+        query: Builder,
+        role: &RoleRef,
+        connection: &Connection,
+        config: &PbacConfig,
+    ) -> laravel::Result<Option<Self>> {
+        role.require_connection(connection)?;
+        let query = match role {
+            RoleRef::Name(name) => query.filter(col("name").eq(name)),
+            RoleRef::Id(id) | RoleRef::Model(Self { id, .. }) => {
+                let Some(key) =
+                    morph_key(&id.to_string(), config.keys.primary, connection.driver())
+                else {
+                    return Ok(None);
+                };
+                query.filter(col("id").eq(key))
+            }
+        };
+        Ok(query
+            .first::<Self>()
+            .await?
+            .filter(|found| match role {
+                RoleRef::Name(name) => &found.name == name,
+                RoleRef::Id(id) | RoleRef::Model(Self { id, .. }) => {
+                    found.id.to_string() == id.to_string()
+                }
+            })
+            .map(|found| found.on_connection(connection)))
     }
 
     /// Find the role named `name` among the roles of `place`.
@@ -237,10 +362,14 @@ impl Role {
     /// Fails when the query fails.
     pub async fn find(id: &Key) -> laravel::Result<Option<Self>> {
         let config = settings();
-        Self::query(&config)
-            .filter(col("id").eq(id.bind(config.keys.primary)))
-            .first()
-            .await
+        let connection = config.connection()?;
+        Self::find_from(
+            Self::query(&connection, &config),
+            &id.into(),
+            &connection,
+            &config,
+        )
+        .await
     }
 
     /// Find `role`, a name or a key, among the roles of `place`. The lookup never leaves the
@@ -305,7 +434,14 @@ impl Role {
     pub async fn find_or_create(name: &str, place: impl Into<Place>) -> laravel::Result<Self> {
         let context = place.into().resolve()?;
         let config = settings();
-        if let Some(role) = Self::find_in(&name.into(), context.as_ref(), &config).await? {
+        let connection = config.connection()?;
+        let scoped = Self::query(&connection, &config)
+            .filter(in_context(&config.tables.roles, context.as_ref()));
+        let role = RoleRef::from(name);
+        if let Some(role) = Self::find_from(scoped.clone(), &role, &connection, &config)
+            .await?
+            .filter(|role| role.context == context)
+        {
             return Ok(role);
         }
         let row = Values::new()
@@ -318,12 +454,22 @@ impl Role {
                 "context_id",
                 context.as_ref().map(|context| context.id().to_owned()),
             );
-        let id = insert(&config.tables.roles, row, &config).await?;
+        let id = match insert(&connection, &config.tables.roles, row, &config).await {
+            Ok(id) => id,
+            Err(error) if db::is_unique_violation(&error) => {
+                return Self::find_from(scoped.shared_lock(), &role, &connection, &config)
+                    .await?
+                    .filter(|role| role.context == context)
+                    .ok_or(error);
+            }
+            Err(error) => return Err(error),
+        };
         cache::forget_cached();
         Ok(Self {
             id,
             context,
             name: name.to_owned(),
+            connection: Some(RoleConnection(connection)),
         })
     }
 
@@ -365,6 +511,15 @@ impl Role {
         condition: Option<&str>,
     ) -> laravel::Result<()> {
         let config = settings();
+        let connection = config.connection()?;
+        let role_key = self.role_key(&connection, &config)?;
+        let target = match target {
+            Some(target) => Some((
+                target.morph(),
+                Self::target_key(target, &connection, &config)?,
+            )),
+            None => None,
+        };
         if let Some(name) = condition
             && config.conditions.get(name).is_none()
         {
@@ -374,64 +529,66 @@ impl Role {
             .into());
         }
 
-        let changed = db::transaction(async |_| {
-            // A unique index with nullable target columns cannot serialize broad grants.
-            if Self::query(&config)
-                .filter(col("id").eq(self.id.bind(config.keys.primary)))
-                .lock_for_update()
-                .first::<Self>()
+        let changed = connection
+            .transaction(async |_| {
+                // Serialize the condition check and insertion on the role row.
+                if Self::find_from(
+                    Self::query(&connection, &config).lock_for_update(),
+                    &RoleRef::from(&self.id),
+                    &connection,
+                    &config,
+                )
                 .await?
                 .is_none()
-            {
-                return Err(PbacError::RoleNotFound {
-                    role: self.id.to_string(),
-                    place: describe(self.context.as_ref()),
+                {
+                    return Err(PbacError::RoleNotFound {
+                        role: self.id.to_string(),
+                        place: describe(self.context.as_ref()),
+                    }
+                    .into());
                 }
-                .into());
-            }
 
-            let permission = Permission::find_or_create(permission).await?;
-            let grants = db::table(config.tables.role_has_permissions.as_str());
-            let existing = grants
-                .clone()
-                .filter(self.grant(&permission, target, &config))
-                .lock_for_update()
-                .pluck::<Option<String>>("condition")
-                .await?;
-            if existing.iter().any(|name| name.as_deref() != condition) {
-                return Err(PbacError::GrantConditionConflict {
-                    permission: permission.name,
-                }
-                .into());
-            }
-            if existing.is_empty() {
-                let columns = &config.columns;
-                grants
-                    .insert(
-                        Values::new()
-                            .set(&columns.role_pivot_key, self.id.bind(config.keys.primary))
-                            .set(
-                                &columns.permission_pivot_key,
-                                permission.id.bind(config.keys.primary),
-                            )
-                            .set(
-                                "target_type",
-                                target.map(|target| target.morph().to_owned()),
-                            )
-                            .set(
-                                &columns.target_morph_key,
-                                target.map_or_else(
-                                    || Key::bind_option(None, config.keys.target_morph).into_expr(),
-                                    Target::key,
-                                ),
-                            )
-                            .set("condition", condition.map(str::to_owned)),
-                    )
+                let permission =
+                    Permission::find_or_create_on(&connection, &config, permission).await?;
+                let permission_key = primary_key(&permission.id, &connection, &config)?;
+                let grants = connection.table(config.tables.role_has_permissions.as_str());
+                let existing = grants
+                    .clone()
+                    .filter(Self::grant(
+                        role_key.clone(),
+                        permission_key.clone(),
+                        target.clone(),
+                        &config,
+                    ))
+                    .lock_for_update()
+                    .pluck::<Option<String>>("condition")
                     .await?;
-            }
-            Ok(())
-        })
-        .await;
+                if existing.iter().any(|name| name.as_deref() != condition) {
+                    return Err(PbacError::GrantConditionConflict {
+                        permission: permission.name,
+                    }
+                    .into());
+                }
+                if existing.is_empty() {
+                    let columns = &config.columns;
+                    let (target_type, target_key) = target.map_or_else(
+                        || (None, Key::bind_option(None, config.keys.target_morph)),
+                        |(morph, key)| (Some(morph), key),
+                    );
+                    grants
+                        .insert(
+                            Values::new()
+                                .set(&columns.role_pivot_key, role_key)
+                                .set(&columns.permission_pivot_key, permission_key)
+                                .set("target_type", target_type)
+                                .set(&columns.target_morph_key, target_key)
+                                .set("condition", condition.map(str::to_owned)),
+                        )
+                        .await?;
+                }
+                Ok(())
+            })
+            .await;
         cache::forget_cached();
         changed
     }
@@ -446,12 +603,23 @@ impl Role {
         permission: &str,
         target: Option<&Target>,
     ) -> laravel::Result<()> {
-        let Some(permission) = Permission::find_by_name(permission).await? else {
+        let config = settings();
+        let connection = config.connection()?;
+        let role_key = self.role_key(&connection, &config)?;
+        let target = match target {
+            Some(target) => Some((
+                target.morph(),
+                Self::target_key(target, &connection, &config)?,
+            )),
+            None => None,
+        };
+        let Some(permission) = Permission::find_on(&connection, &config, permission).await? else {
             return Ok(());
         };
-        let config = settings();
-        db::table(config.tables.role_has_permissions.as_str())
-            .filter(self.grant(&permission, target, &config))
+        let permission_key = primary_key(&permission.id, &connection, &config)?;
+        connection
+            .table(config.tables.role_has_permissions.as_str())
+            .filter(Self::grant(role_key, permission_key, target, &config))
             .delete()
             .await?;
         cache::forget_cached();
@@ -469,34 +637,91 @@ impl Role {
         permission: &str,
         target: Option<&Target>,
     ) -> laravel::Result<bool> {
-        let Some(permission) = Permission::find_by_name(permission).await? else {
+        let config = settings();
+        let connection = config.connection()?;
+        if !self.matches_connection(&connection) {
+            return Ok(false);
+        }
+        let Some(role_key) = morph_key(
+            &self.id.to_string(),
+            config.keys.primary,
+            connection.driver(),
+        ) else {
             return Ok(false);
         };
-        let config = settings();
-        db::table(config.tables.role_has_permissions.as_str())
-            .filter(self.grant(&permission, target, &config))
+        let target = match target {
+            Some(target) => {
+                let Some(key) = target.morph_key(config.keys.target_morph, connection.driver())
+                else {
+                    return Ok(false);
+                };
+                Some((target.morph(), key))
+            }
+            None => None,
+        };
+        let Some(permission) = Permission::find_on(&connection, &config, permission).await? else {
+            return Ok(false);
+        };
+        let permission_key = primary_key(&permission.id, &connection, &config)?;
+        connection
+            .table(config.tables.role_has_permissions.as_str())
+            .use_write_connection()
+            .filter(Self::grant(role_key, permission_key, target, &config))
             .exists()
             .await
     }
 
-    fn grant(
+    fn role_key(
         &self,
-        permission: &Permission,
-        target: Option<&Target>,
+        connection: &Connection,
+        config: &PbacConfig,
+    ) -> laravel::Result<Value<'static>> {
+        self.require_connection(connection)?;
+        morph_key(
+            &self.id.to_string(),
+            config.keys.primary,
+            connection.driver(),
+        )
+        .ok_or_else(|| {
+            PbacError::RoleNotFound {
+                role: self.id.to_string(),
+                place: describe(self.context.as_ref()),
+            }
+            .into()
+        })
+    }
+
+    fn target_key(
+        target: &Target,
+        connection: &Connection,
+        config: &PbacConfig,
+    ) -> laravel::Result<Value<'static>> {
+        target
+            .morph_key(config.keys.target_morph, connection.driver())
+            .ok_or_else(|| {
+                PbacError::InvalidTargetKey {
+                    target: target.to_string(),
+                }
+                .into()
+            })
+    }
+
+    fn grant(
+        role_key: Value<'static>,
+        permission_key: Value<'static>,
+        target: Option<(&str, Value<'static>)>,
         config: &PbacConfig,
     ) -> Condition {
         let columns = &config.columns;
-        let base = col(columns.role_pivot_key.as_str()).eq(self.id.bind(config.keys.primary))
-            & col(columns.permission_pivot_key.as_str())
-                .eq(permission.id.bind(config.keys.primary));
+        let base = col(columns.role_pivot_key.as_str()).eq(role_key)
+            & col(columns.permission_pivot_key.as_str()).eq(permission_key);
         match target {
             None => {
                 base & col("target_type").is_null()
                     & col(columns.target_morph_key.as_str()).is_null()
             }
-            Some(target) => {
-                base & col("target_type").eq(target.morph())
-                    & col(columns.target_morph_key.as_str()).eq(target.key())
+            Some((morph, key)) => {
+                base & col("target_type").eq(morph) & col(columns.target_morph_key.as_str()).eq(key)
             }
         }
     }
