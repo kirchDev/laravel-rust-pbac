@@ -1,5 +1,11 @@
 # Changelog
 
+# 0.4.0 (2026-12-17)
+
+## ⚠ BREAKING CHANGES
+
+- add record access discovery and tighten authorization (#36, [8b29453](https://github.com/kirchdev/laravel-rust-pbac/commit/8b2945302f1fd0cac1c0791c8cd01413772c8d71))
+
 ## [0.3.0](https://github.com/kirchDev/laravel-rust-pbac/compare/v0.2.0...v0.3.0) (2026-12-11)
 
 
