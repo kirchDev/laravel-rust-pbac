@@ -2,14 +2,13 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use laravel::db;
 use serde_json::json;
 
 use crate::config::PbacConfig;
 use crate::context::{ActiveContext, active_context_values};
 use crate::decision::{Decision, DecisionTrace};
 use crate::models::Permission;
-use crate::policy_store::{self, PolicyEntry};
+use crate::policy_store::{PolicyEntry, StoredPolicy};
 use crate::target::Target;
 
 /// The application data passed to an access policy on each matching check.
@@ -44,33 +43,48 @@ impl fmt::Debug for AccessPolicy {
     }
 }
 
-pub(crate) async fn evaluate(
+pub(crate) fn applies(
+    stored: &StoredPolicy,
+    signed_in: bool,
+    permission: Option<&Permission>,
+) -> bool {
+    let audience = if signed_in { "users" } else { "guests" };
+    let entry = &stored.entry;
+    (entry.applies_to == "all" || entry.applies_to == audience)
+        && (entry.all_permissions
+            || permission.is_some_and(|permission| stored.permissions.contains(&permission.id)))
+}
+
+pub(crate) fn can_deny_unknown(
+    entries: &[StoredPolicy],
+    signed_in: bool,
+    target: Option<&Target>,
+) -> bool {
+    let contexts = active_context_values();
+    let check = PolicyCheck {
+        actor: None,
+        ability: "",
+        contexts: &contexts,
+        target,
+    };
+    entries
+        .iter()
+        .filter(|entry| applies(entry, signed_in, None))
+        .any(|entry| {
+            target.is_some_and(Target::context_failed)
+                || matching_scope(&entry.entry, &check).is_some()
+        })
+}
+
+pub(crate) fn evaluate(
+    entries: &[StoredPolicy],
+    permission: Option<&Permission>,
     config: &PbacConfig,
     redact: bool,
     actor: Option<&Target>,
     ability: &str,
     target: Option<&Target>,
 ) -> Option<Decision> {
-    let loaded = async {
-        let connection = db::default_connection()?;
-        let entries = policy_store::enabled_entries(&connection, config).await?;
-        let permission = if entries.is_empty() {
-            None
-        } else {
-            Permission::find_on(&connection, config, ability).await?
-        };
-        Ok::<_, laravel::Error>((entries, permission))
-    }
-    .await;
-    let Ok((entries, permission)) = loaded else {
-        let mut trace = DecisionTrace::new(redact);
-        trace.add("policy_load_failed", json!({}));
-        return Some(Decision::deny("pbac.policy_denied", trace));
-    };
-    if entries.is_empty() {
-        return None;
-    }
-
     let contexts = active_context_values();
     let check = PolicyCheck {
         actor,
@@ -78,20 +92,12 @@ pub(crate) async fn evaluate(
         contexts: &contexts,
         target,
     };
-    let audience = if actor.is_some() { "users" } else { "guests" };
     let mut allowed = None;
-    for stored in entries.iter() {
+    for stored in entries
+        .iter()
+        .filter(|stored| applies(stored, actor.is_some(), permission))
+    {
         let entry = &stored.entry;
-        if entry.applies_to != "all" && entry.applies_to != audience {
-            continue;
-        }
-        if !entry.all_permissions
-            && !permission
-                .as_ref()
-                .is_some_and(|permission| stored.permissions.contains(&permission.id))
-        {
-            continue;
-        }
         let Some(can_allow) = matching_scope(entry, &check) else {
             continue;
         };
@@ -125,14 +131,16 @@ fn matching_scope(entry: &PolicyEntry, check: &PolicyCheck<'_>) -> Option<bool> 
     let owned = named.is_some_and(|named| named.contains(scope));
     let same_record = check
         .target
-        .is_some_and(|record| record.morph() == scope.morph() && record.id() == scope.id());
+        .and_then(Target::identity)
+        .is_some_and(|(morph, id)| morph == scope.morph() && id == scope.id());
     (active || owned || same_record).then(|| {
         active
             && match named {
                 Some(_) => owned,
                 None => check
                     .target
-                    .is_none_or(|record| record.morph() != scope.morph() || same_record),
+                    .and_then(Target::identity)
+                    .is_none_or(|(morph, _)| morph != scope.morph() || same_record),
             }
     })
 }

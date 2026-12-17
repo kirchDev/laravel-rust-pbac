@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use laravel::db::{self, Connection};
+use laravel::db::Connection;
 use laravel::http::{Next, Request, Response, middleware};
 use tokio::sync::OnceCell;
 
@@ -14,7 +14,10 @@ use crate::models::Permission;
 use crate::policy_store::StoredPolicy;
 
 #[derive(Default)]
-struct Cache(Vec<(Connection, ConnectionCache)>);
+struct Cache {
+    generation: u64,
+    connections: Vec<(Connection, ConnectionCache)>,
+}
 
 type EntryList = Arc<[StoredPolicy]>;
 type EntryCell = Arc<OnceCell<EntryList>>;
@@ -31,15 +34,15 @@ impl Cache {
         // Handles to one connection borrow the same configuration. A connection replaced under
         // the same name must not inherit the previous database's authorization data.
         let index = self
-            .0
+            .connections
             .iter()
             .position(|(known, _)| std::ptr::eq(known.configuration(), connection.configuration()))
             .unwrap_or_else(|| {
-                self.0
+                self.connections
                     .push((connection.clone(), ConnectionCache::default()));
-                self.0.len() - 1
+                self.connections.len() - 1
             });
-        &mut self.0[index].1
+        &mut self.connections[index].1
     }
 }
 
@@ -76,19 +79,35 @@ pub async fn cached<F: Future>(future: F) -> F::Output {
 /// Forget everything the current cache holds. Every write to roles, permissions, grants or
 /// assignments or policy entries calls it, so a check after a write sees the change.
 pub fn forget_cached() {
-    let _ = CACHE.try_with(|cache| *cache.borrow_mut() = Cache::default());
+    let _ = CACHE.try_with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.generation += 1;
+        cache.connections.clear();
+    });
+}
+
+pub(crate) fn generation() -> Option<u64> {
+    CACHE.try_with(|cache| cache.borrow().generation).ok()
 }
 
 async fn with_cache<T>(
     connection: &Connection,
+    generation: Option<u64>,
     use_cache: impl FnOnce(&mut ConnectionCache) -> T,
 ) -> Option<T> {
     if CACHE.try_with(|_| ()).is_err() || in_transaction().await {
         return None;
     }
     CACHE
-        .try_with(|cache| use_cache(cache.borrow_mut().for_connection(connection)))
+        .try_with(|cache| {
+            let mut cache = cache.borrow_mut();
+            // A write can invalidate the cache while the read awaits the database.
+            generation
+                .is_none_or(|generation| generation == cache.generation)
+                .then(|| use_cache(cache.for_connection(connection)))
+        })
         .ok()
+        .flatten()
 }
 
 pub(crate) async fn permission(
@@ -96,7 +115,7 @@ pub(crate) async fn permission(
     table: &str,
     name: &str,
 ) -> Option<Option<Permission>> {
-    with_cache(connection, |cache| {
+    with_cache(connection, None, |cache| {
         cache.permissions.get(table)?.get(name).cloned()
     })
     .await
@@ -108,8 +127,9 @@ pub(crate) async fn remember_permission(
     table: &str,
     name: &str,
     permission: Option<&Permission>,
+    generation: Option<u64>,
 ) {
-    with_cache(connection, |cache| {
+    with_cache(connection, generation, |cache| {
         cache
             .permissions
             .entry(table.to_owned())
@@ -119,28 +139,29 @@ pub(crate) async fn remember_permission(
     .await;
 }
 
-pub(crate) async fn decision(key: &str) -> Option<Option<Decision>> {
-    with_cache(&db::default_connection().ok()?, |cache| {
-        cache.decisions.get(key).cloned()
-    })
-    .await
-    .flatten()
+pub(crate) async fn decision(connection: &Connection, key: &str) -> Option<Option<Decision>> {
+    with_cache(connection, None, |cache| cache.decisions.get(key).cloned())
+        .await
+        .flatten()
 }
 
-pub(crate) async fn remember_decision(key: String, decision: Option<&Decision>) {
-    if let Ok(connection) = db::default_connection() {
-        with_cache(&connection, |cache| {
-            cache.decisions.insert(key, decision.cloned())
-        })
-        .await;
-    }
+pub(crate) async fn remember_decision(
+    connection: &Connection,
+    key: String,
+    decision: Option<&Decision>,
+    generation: Option<u64>,
+) {
+    with_cache(connection, generation, |cache| {
+        cache.decisions.insert(key, decision.cloned())
+    })
+    .await;
 }
 
 pub(crate) async fn policy_entries(
     connection: &Connection,
     config: &PbacConfig,
 ) -> Option<EntryCell> {
-    with_cache(connection, |cache| {
+    with_cache(connection, None, |cache| {
         let tables = [
             config.tables.policies.clone(),
             config.tables.policy_has_permissions.clone(),

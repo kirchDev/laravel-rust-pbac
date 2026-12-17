@@ -5,12 +5,14 @@
 //! PHP and a Rust application can share one database.
 
 mod access_policy;
+mod actor;
 mod cache;
 mod conditions;
 mod config;
 mod console;
 mod context;
 mod decision;
+mod discovery;
 mod error;
 mod has_roles;
 mod holders;
@@ -24,6 +26,7 @@ mod query;
 mod target;
 
 pub use access_policy::{AccessPolicy, PolicyCheck};
+pub use actor::{ActorSnapshot, HasPbacActor};
 pub use cache::{cache_per_request, cached, forget_cached};
 pub use conditions::{ConditionFuture, ConditionInput, PermissionConditions};
 pub use config::{Columns, KeyType, Keys, LogOn, PbacConfig, Tables, Upgrade};
@@ -32,6 +35,7 @@ pub use context::{
     ActiveContext, Context, Place, active_contexts, with_contexts, without_contexts,
 };
 pub use decision::{Decision, DecisionTrace, TraceEntry};
+pub use discovery::{PermissionCandidates, TargetCandidate};
 pub use error::PbacError;
 pub use has_roles::{HasRoles, RoleAssignment};
 pub use holders::HolderModels;

@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use laravel::db::{self, Builder, Connection, Decode, FromRow, Row, Values, col, values};
+use laravel::db::{Builder, Connection, Decode, FromRow, Row, Values, col, values};
 use laravel::str::{Ulid, Uuid};
 
 use crate::cache;
 use crate::config::{KeyType, PbacConfig};
 use crate::context::Context;
 use crate::error::PbacError;
-use crate::key::Key;
+use crate::key::{Key, morph_key};
 use crate::models::Permission;
 
 /// A stored access policy, including entries whose application code is unavailable.
@@ -69,7 +69,7 @@ impl<'a> PolicyStore<'a> {
         if let Some(id) = id {
             self.validate_id(id)?;
         }
-        let connection = db::default_connection()?;
+        let connection = self.config.connection()?;
         let kind = self.config.keys.primary;
         let scope = settings.context.as_ref();
         let attributes = values! {
@@ -114,14 +114,15 @@ impl<'a> PolicyStore<'a> {
                 let rows = permissions
                     .into_iter()
                     .map(|permission| {
-                        Values::new()
+                        let key = morph_key(&permission.to_string(), kind, connection.driver())
+                            .ok_or_else(|| PbacError::InvalidPolicyPermissionId {
+                                id: permission.to_string(),
+                            })?;
+                        Ok(Values::new()
                             .set(self.config.policy_pivot_key(), id.bind(kind))
-                            .set(
-                                self.config.columns.permission_pivot_key.as_str(),
-                                permission.bind(kind),
-                            )
+                            .set(self.config.columns.permission_pivot_key.as_str(), key))
                     })
-                    .collect::<Vec<_>>();
+                    .collect::<Result<Vec<_>, PbacError>>()?;
                 connection
                     .table(self.config.tables.policy_has_permissions.as_str())
                     .insert(rows)
@@ -137,7 +138,9 @@ impl<'a> PolicyStore<'a> {
     /// # Errors
     /// Fails when a stored entry cannot be read.
     pub async fn entries(&self) -> laravel::Result<Vec<PolicyEntry>> {
-        db::table(self.config.tables.policies.as_str())
+        self.config
+            .connection()?
+            .table(self.config.tables.policies.as_str())
             .use_write_connection()
             .order_by("id")
             .get()
@@ -149,7 +152,7 @@ impl<'a> PolicyStore<'a> {
     /// Fails for an invalid or unknown entry ID or when a query fails.
     pub async fn set_enabled(&self, id: &Key, enabled: bool) -> laravel::Result<()> {
         self.validate_id(id)?;
-        let connection = db::default_connection()?;
+        let connection = self.config.connection()?;
         let entry = self.entry(&connection, id);
         let result = connection
             .transaction(async |_| {
@@ -169,7 +172,7 @@ impl<'a> PolicyStore<'a> {
     /// Fails for an invalid or unknown entry ID or when a query fails.
     pub async fn delete(&self, id: &Key) -> laravel::Result<()> {
         self.validate_id(id)?;
-        let connection = db::default_connection()?;
+        let connection = self.config.connection()?;
         let result = connection
             .transaction(async |_| {
                 if self.entry(&connection, id).delete().await? == 0 {

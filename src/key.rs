@@ -1,9 +1,43 @@
 use std::fmt;
 
-use laravel::db::{Decode, Nullable, Row, Value};
+use laravel::db::{Decode, Driver, Nullable, Row, Value};
 use laravel::str::{Ulid, Uuid};
 
 use crate::config::KeyType;
+
+/// Bind the exact spelling that the destination morph column can represent.
+pub(crate) fn morph_key(id: &str, kind: KeyType, driver: Driver) -> Option<Value<'static>> {
+    match kind {
+        KeyType::Id => {
+            let number: u64 = id.parse().ok()?;
+            if number.to_string() != id {
+                return None;
+            }
+            if let Ok(number) = i64::try_from(number) {
+                Some(Value::BigInteger(Some(number)))
+            } else {
+                matches!(driver, Driver::MySql | Driver::MariaDb)
+                    .then_some(Value::UnsignedInteger(Some(number)))
+            }
+        }
+        KeyType::Uuid => {
+            let uuid = Uuid::parse_str(id).ok()?;
+            let canonical = uuid.to_string();
+            if !id.eq_ignore_ascii_case(&canonical) {
+                return None;
+            }
+            if matches!(driver, Driver::Postgres | Driver::MariaDb) {
+                (id == canonical).then_some(Value::Uuid(Some(uuid)))
+            } else {
+                Some(Value::Text(Some(id.to_owned().into())))
+            }
+        }
+        KeyType::Ulid => id
+            .parse::<Ulid>()
+            .ok()
+            .map(|_| Value::Text(Some(id.to_owned().into()))),
+    }
+}
 
 /// A role or permission key: an integer, or a UUID or ULID as text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
