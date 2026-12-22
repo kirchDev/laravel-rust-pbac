@@ -12,122 +12,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Prepares the release PR, or publishes the one merged at this push. The
+  # Release App key comes from the `release` environment, which admits only main.
+  # A called workflow sees an environment secret only if the caller names it.
   release:
     name: Prepare or publish release
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
-    outputs:
-      tag-name: ${{ steps.tag.outputs.name }}
-    steps:
-      - name: Identify the pull request merged at this push
-        id: merge
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          # A queued or retried run must publish its own merge, even if main advanced.
-          for delay in 5 10 20 40 0; do
-            pulls=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
-              jq -ce '[.[][] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA and .base.ref == "main")]')
-            if [[ "$pulls" != '[]' ]]; then
-              break
-            fi
-            sleep "$delay"
-          done
-          pr=$(jq -er '
-            if length != 1 then error("Expected one pull request merged at this push")
-            elif .[0].head.repo.full_name == env.GITHUB_REPOSITORY and .[0].head.ref == "bumpthis/release/main" then
-              .[0].number | select(type == "number" and . > 0 and floor == .)
-            else "" end' <<< "$pulls")
-          printf 'pr=%s\n' "$pr" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.merge.outputs.pr != '' && github.sha || 'main' }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Check that the previous GitHub release is published
-        if: steps.merge.outputs.pr == ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          version=$(jq -er '.version | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' package.json)
-          tag="v$version"
-          if ! git merge-base --is-ancestor "refs/tags/$tag" HEAD; then
-            echo "::error::$tag is missing from main history. Verify the previous release before preparing another."
-            exit 1
-          fi
-          if ! gh release view "$tag" --json isDraft --jq '.isDraft' | grep -Fxq false; then
-            echo "::error::$tag is unpublished. Rerun the workflow for that release merge before preparing another."
-            exit 1
-          fi
-
-      - name: Fetch the Release App key
-        id: key
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          cloud_region: eu
-          set_env: false
-          secrets: |
-            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
-
-      - name: Mint a Release App token
-        id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: Iv23li3hNqtsZ8fDlwqH
-          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
-          permission-contents: write
-          permission-pull-requests: ${{ steps.merge.outputs.pr == '' && 'write' || 'read' }}
-
-      - name: Prepare the release pull request
-        if: steps.merge.outputs.pr == ''
-        uses: kirchDev/bumpthis@cafc688f4cbcf7c846bf9f1d3618b50c8e55f558 # bumpthis-v0.8.0
-        env:
-          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
-        with:
-          version: bumpthis-v0.8.0
-          command: release-pr --github-release-only --github-app-signing 287319172+kirchdev-release --project ${{ github.repository }} --target main --write
-
-      - name: Publish the merged release pull request
-        id: publish
-        if: steps.merge.outputs.pr != ''
-        uses: kirchDev/bumpthis@cafc688f4cbcf7c846bf9f1d3618b50c8e55f558 # bumpthis-v0.8.0
-        env:
-          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
-        with:
-          version: bumpthis-v0.8.0
-          command: release --github-release-only --github-app-signing 287319172+kirchdev-release --project ${{ github.repository }} --target main --pr ${{ steps.merge.outputs.pr }} --write --json
-
-      - name: Confirm the published tag for crates.io
-        id: tag
-        if: steps.merge.outputs.pr != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ steps.publish.outputs.result }}
-        shell: bash
-        run: |
-          version=$(jq -er '.version | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' package.json)
-          tag=$(jq -er --arg version "$version" '
-            select(.ok == true and .command == "release" and (.data.releases | length) == 1) |
-            .data.releases[0] | select(.version == $version and .tag == ("v" + $version)) | .tag
-          ' <<< "$RESULT")
-          if ! gh release view "$tag" --json isDraft --jq '.isDraft' | grep -Fxq false; then
-            echo "::error::$tag must be published on GitHub before publishing to crates.io."
-            exit 1
-          fi
-          printf 'name=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+    uses: kirchDev/bumpthis/.github/workflows/reusable-release.yml@3b1af2c628e6a3e866888f04c92463b825495399 # bumpthis-v0.10.0
+    with:
+      cli-tag: bumpthis-v0.10.0
+      environment: release
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
   publish:
     name: Publish to crates.io
     needs: release
-    if: needs.release.outputs.tag-name != ''
+    if: needs.release.outputs.release-created == 'true'
     runs-on: ubuntu-latest
     # Trusted Publishing: crates.io trusts this workflow through OIDC and hands
     # out a short-lived token, so no registry token is stored anywhere. The
