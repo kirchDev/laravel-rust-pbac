@@ -10,7 +10,7 @@ A Rust **library crate**, not an app: policy-based access control for [Laravel f
 - Conventional Commits, enforced by commitlint. Never `--no-verify` unless asked.
 - `dev` accepts signed commits only. Keep commit signing enabled. If signing fails, stop and report it.
 - bumpthis uses `bumpthis.toml` to prepare a signed release PR for `main`. Merging it starts the GitHub release and the crates.io publish job.
-- Leave the version fields in `Cargo.toml`, `Cargo.lock` and `package.json`, and entries in `CHANGELOG.md`, to the release PR. The release-owned files check uses the legacy release-please JSON files to protect the crate's lockfile entry while allowing dependency updates.
+- Leave the version fields in `Cargo.toml`, `Cargo.lock` and `package.json`, and entries in `CHANGELOG.md`, to the release PR. The release-owned files check refuses them on `dev` and allows ordinary dependency updates.
 - The shared website is built and deployed from the PHP repository. This repository provides the Rust documentation under `docs/`.
 
 ## Comparison pages
