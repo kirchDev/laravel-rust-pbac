@@ -6,7 +6,7 @@ A Rust **library crate**, not an app: policy-based access control for [Laravel f
 
 - `cargo test`, `cargo fmt --all` (`--check` in CI), `cargo clippy --all-features --all-targets -- -D warnings`, `cargo deny check`.
 - `pnpm check` / `check:fix` — oxlint + oxfmt over JS, JSON, YAML and Markdown, the TypeScript typecheck, and the permission-policy parity check.
-- The gate is `verify` in `.tituskirch-skills.json`.
+- The full local check is `pnpm check && cargo fmt --all --check && cargo clippy --all-features --all-targets -- -D warnings && cargo test && cargo deny check`.
 - Conventional Commits, enforced by commitlint. Never `--no-verify` unless asked.
 - `dev` accepts signed commits only. Keep commit signing enabled. If signing fails, stop and report it.
 - bumpthis uses `bumpthis.toml` to prepare a signed release PR for `main`. Merging it starts the GitHub release and the crates.io publish job.
