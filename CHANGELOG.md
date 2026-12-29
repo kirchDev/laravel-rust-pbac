@@ -1,5 +1,11 @@
 # Changelog
 
+# 0.5.0 (2026-12-29)
+
+## ⚠ BREAKING CHANGES
+
+- support Laravel for Rust 0.7 (#51, [67c82ea](https://github.com/kirchdev/laravel-rust-pbac/commit/67c82ea61351b9463240b67bdd29c765b5c43b54))
+
 # 0.4.0 (2026-12-17)
 
 ## ⚠ BREAKING CHANGES
