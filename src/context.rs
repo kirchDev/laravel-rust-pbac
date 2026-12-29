@@ -4,6 +4,7 @@ use std::future::Future;
 
 use laravel::db::Value;
 use laravel::model::Model;
+use laravel::str::Ulid;
 
 use crate::error::PbacError;
 use crate::target::{Attributes, Target, attribute, attributes};
@@ -45,6 +46,16 @@ impl Context {
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Whether this is the model `morph` and `id` name, reading a ULID by value: its uppercase and
+    /// lowercase spellings are one key.
+    pub(crate) fn same_model(&self, morph: &str, id: &str) -> bool {
+        self.morph == morph
+            && (self.id == id
+                || (self.id.len() == 26
+                    && self.id.eq_ignore_ascii_case(id)
+                    && self.id.parse::<Ulid>().is_ok()))
     }
 }
 
