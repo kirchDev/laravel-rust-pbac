@@ -32,6 +32,7 @@ A Rust **library crate**, not an app: policy-based access control for [Laravel f
 - The contexts that count for a check are part of the cache key. That is the tenant isolation — keep it.
 - Nothing is read from or written to the cache while a transaction is open on the PBAC connection (`Connection::in_transaction` in `cache::with_cache`).
 - A ULID key binds as the text it was stored as (`Key::bind`). `laravel::str::Ulid` is lowercase since laravel-rust 0.4, and older rows may hold uppercase keys.
+- A policy entry's denial applies to every spelling of its context's ULID; an allowance, a role and a grant need the exact key (`access_policy::matching_scope`). Never let a respelled key grant access.
 - `Pbac::inspect` returning `None` means "not managed, the application decides" (`manage_existing_permissions_only`) — never deny there.
 - The migrations keep laravel-pbac's file names (`0001_01_01_<sequence>_<name>.rs`) and produce its schema for the same settings, so a shared database counts them as run. Don't rename them; a new migration takes the next sequence number.
 - Uniqueness over a nullable column needs a partial index (PostgreSQL, SQLite) or a generated column (MySQL, MariaDB); each migration does what laravel-pbac does on that driver. Raw SQL quotes configured identifiers through `migration::quote`.
