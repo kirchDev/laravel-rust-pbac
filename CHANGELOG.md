@@ -1,5 +1,11 @@
 # Changelog
 
+# 0.5.1 (2026-12-29)
+
+## Bug Fixes
+
+- keep context denials for ULIDs stored in uppercase (#53, [a7734cc](https://github.com/kirchdev/laravel-rust-pbac/commit/a7734cc601f66a37b5f64ebab6d816aec7b5c1ee))
+
 # 0.5.0 (2026-12-29)
 
 ## ⚠ BREAKING CHANGES
