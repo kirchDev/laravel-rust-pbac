@@ -44,6 +44,14 @@ fn with_policy() -> Application {
     common::configure_with(register_policies).create()
 }
 
+fn with_ulid_policy() -> Application {
+    common::configure_with(|config| {
+        config.keys.primary = KeyType::Ulid;
+        register_policies(config);
+    })
+    .create()
+}
+
 fn with_policy_and_conditions() -> Application {
     common::configure_with(|config| {
         common::register_permission_conditions(config);
@@ -561,4 +569,39 @@ async fn a_guest_allowance_requires_a_known_permission_and_an_eligible_context(
         Ok(())
     })
     .await
+}
+
+#[laravel::test(app = with_ulid_policy)]
+async fn entries_keep_the_stored_spelling_of_a_ulid(app: Application) -> laravel::Result<()> {
+    let pbac = app.resolve::<Pbac>().await;
+    let store = pbac.policies();
+    let settings = || PolicySettings {
+        name: "open-post",
+        applies_to: "users",
+        all_permissions: true,
+        permissions: &[],
+        context: None,
+    };
+    let created = store.save(settings(), None).await?.to_string();
+    assert_eq!(created, created.to_lowercase());
+
+    // Releases before laravel-rust 0.4 stored new keys in uppercase.
+    let older = "01JZ8Q4T5V6W7X8Y9Z0A1B2C3D";
+    db::table("policies")
+        .insert(values! {
+            id: older, name: "open-post", applies_to: "users", all_permissions: true,
+        })
+        .await?;
+
+    for id in [older, created.as_str()] {
+        app.command(&format!("pbac:policy --disable={id}"))
+            .await
+            .assert_successful();
+        store.save(settings(), Some(&id.into())).await?;
+        app.command(&format!("pbac:policy --delete={id} --force"))
+            .await
+            .assert_successful();
+    }
+    assert!(store.entries().await?.is_empty());
+    Ok(())
 }

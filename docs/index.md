@@ -7,7 +7,7 @@ icon: lucide:shield
 
 laravel-rust-pbac gives Laravel for Rust applications database-backed roles and permissions scoped to organisations, teams or individual records. Use it from your application policies and inspect decisions when access differs from what you expect.
 
-[Install the crate](/getting-started/installation), [make a first check](/getting-started/first-run), or [upgrade from 0.3](/upgrading/upgrade-from-0-3). For public Rust types and methods, see the [API reference](https://docs.rs/laravel-rust-pbac).
+[Install the crate](/getting-started/installation), [make a first check](/getting-started/first-run), or [upgrade from 0.4](/upgrading/upgrade-from-0-4). For public Rust types and methods, see the [API reference](https://docs.rs/laravel-rust-pbac).
 
 ## Getting started
 

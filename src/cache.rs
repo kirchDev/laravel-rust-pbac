@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use laravel::db::Connection;
 use laravel::http::{Next, Request, Response, middleware};
@@ -50,28 +49,11 @@ tokio::task_local! {
     static CACHE: RefCell<Cache>;
 }
 
-/// Whether the task is inside a database transaction. What a transaction reads may be rolled
-/// back, so nothing read there is remembered, and what was remembered before is not what the
-/// transaction sees.
-///
-/// The framework has no question for this, but it answers it: work registered to run after the
-/// commit runs at once outside a transaction, and waits inside one.
-async fn in_transaction() -> bool {
-    let ran = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&ran);
-    let registered = laravel::db::after_commit(move || async move {
-        flag.store(true, Ordering::Relaxed);
-        Ok(())
-    })
-    .await;
-    registered.is_err() || !ran.load(Ordering::Relaxed)
-}
-
 /// Run `future` with its own role decision, permission and policy entry cache.
 ///
 /// The provider's middleware wraps every request in one. Wrap a queued job or a command in it too
-/// when it checks many abilities. Outside a cache, and inside a database transaction, every check
-/// queries the database.
+/// when it checks many abilities. Outside a cache, and inside a transaction on the PBAC connection,
+/// every check queries the database.
 pub async fn cached<F: Future>(future: F) -> F::Output {
     CACHE.scope(RefCell::default(), future).await
 }
@@ -90,12 +72,15 @@ pub(crate) fn generation() -> Option<u64> {
     CACHE.try_with(|cache| cache.borrow().generation).ok()
 }
 
-async fn with_cache<T>(
+/// Use the task's cache for `connection`, unless a transaction is open on it. What a transaction
+/// reads may be rolled back, so nothing read there is remembered, and what was remembered before is
+/// not what the transaction sees.
+fn with_cache<T>(
     connection: &Connection,
     generation: Option<u64>,
     use_cache: impl FnOnce(&mut ConnectionCache) -> T,
 ) -> Option<T> {
-    if CACHE.try_with(|_| ()).is_err() || in_transaction().await {
+    if connection.in_transaction() {
         return None;
     }
     CACHE
@@ -110,7 +95,7 @@ async fn with_cache<T>(
         .flatten()
 }
 
-pub(crate) async fn permission(
+pub(crate) fn permission(
     connection: &Connection,
     table: &str,
     name: &str,
@@ -118,11 +103,10 @@ pub(crate) async fn permission(
     with_cache(connection, None, |cache| {
         cache.permissions.get(table)?.get(name).cloned()
     })
-    .await
     .flatten()
 }
 
-pub(crate) async fn remember_permission(
+pub(crate) fn remember_permission(
     connection: &Connection,
     table: &str,
     name: &str,
@@ -135,17 +119,14 @@ pub(crate) async fn remember_permission(
             .entry(table.to_owned())
             .or_default()
             .insert(name.to_owned(), permission.cloned());
-    })
-    .await;
+    });
 }
 
-pub(crate) async fn decision(connection: &Connection, key: &str) -> Option<Option<Decision>> {
-    with_cache(connection, None, |cache| cache.decisions.get(key).cloned())
-        .await
-        .flatten()
+pub(crate) fn decision(connection: &Connection, key: &str) -> Option<Option<Decision>> {
+    with_cache(connection, None, |cache| cache.decisions.get(key).cloned()).flatten()
 }
 
-pub(crate) async fn remember_decision(
+pub(crate) fn remember_decision(
     connection: &Connection,
     key: String,
     decision: Option<&Decision>,
@@ -153,14 +134,10 @@ pub(crate) async fn remember_decision(
 ) {
     with_cache(connection, generation, |cache| {
         cache.decisions.insert(key, decision.cloned())
-    })
-    .await;
+    });
 }
 
-pub(crate) async fn policy_entries(
-    connection: &Connection,
-    config: &PbacConfig,
-) -> Option<EntryCell> {
+pub(crate) fn policy_entries(connection: &Connection, config: &PbacConfig) -> Option<EntryCell> {
     with_cache(connection, None, |cache| {
         let tables = [
             config.tables.policies.clone(),
@@ -169,7 +146,6 @@ pub(crate) async fn policy_entries(
         ];
         Arc::clone(cache.policy_entries.entry(tables).or_default())
     })
-    .await
 }
 
 /// Gives each request its own cache. [`PbacServiceProvider`](crate::PbacServiceProvider) adds it

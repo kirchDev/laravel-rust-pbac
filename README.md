@@ -34,7 +34,7 @@ That's it. A role, a permission and a check, scoped globally or to any organisat
 
 ## 📦 Install & run
 
-Requires Laravel for Rust 0.3.
+Requires Laravel for Rust 0.7.
 
 ```bash
 cargo add laravel-rust-pbac
