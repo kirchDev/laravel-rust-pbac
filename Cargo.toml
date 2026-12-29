@@ -28,7 +28,7 @@ name = "laravel_pbac"
 [dependencies]
 hex = "0.4"
 # `database` for the migrations; the application's own laravel-rust dependency picks the driver.
-laravel-rust = { version = "0.3", default-features = false, features = [
+laravel-rust = { version = "0.7", default-features = false, features = [
   "database"
 ] }
 serde = { version = "1", features = ["derive"] }
@@ -40,7 +40,7 @@ tracing = "0.1.44"
 
 [dev-dependencies]
 # SQLite runs the regular tests. The schema parity script also exercises the server drivers.
-laravel-rust = { version = "0.3", default-features = false, features = [
+laravel-rust = { version = "0.7", default-features = false, features = [
   "database-mysql",
   "database-postgres",
   "database-sqlite"

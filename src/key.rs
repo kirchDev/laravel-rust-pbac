@@ -64,14 +64,13 @@ impl Key {
             KeyType::Uuid => text
                 .parse::<Uuid>()
                 .map_or_else(|_| Self::from(text), Self::from),
-            KeyType::Ulid => text
-                .parse::<Ulid>()
-                .map_or_else(|_| Self::from(text), Self::from),
+            // Text keys compare by case, and older rows may hold uppercase ULIDs.
+            KeyType::Ulid => Self::from(text),
         }
     }
 
     /// The key as a value bound for a column of `kind`. A UUID binds as a UUID, so PostgreSQL's
-    /// `uuid` columns compare it without a cast.
+    /// `uuid` columns compare it without a cast. A ULID binds as the text it was read or typed as.
     pub(crate) fn bind(&self, kind: KeyType) -> Value<'static> {
         match (self, kind) {
             (Self::Int(id), _) => Value::BigInteger(Some(*id)),
@@ -79,11 +78,9 @@ impl Key {
                 Ok(uuid) => Value::Uuid(Some(uuid)),
                 Err(_) => Value::Text(Some(text.clone().into())),
             },
-            (Self::Text(text), KeyType::Ulid) => match text.parse::<Ulid>() {
-                Ok(ulid) => Value::Ulid(Some(ulid)),
-                Err(_) => Value::Text(Some(text.clone().into())),
-            },
-            (Self::Text(text), KeyType::Id) => Value::Text(Some(text.clone().into())),
+            (Self::Text(text), KeyType::Id | KeyType::Ulid) => {
+                Value::Text(Some(text.clone().into()))
+            }
         }
     }
 

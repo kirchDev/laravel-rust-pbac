@@ -88,8 +88,9 @@ impl Pbac {
     /// PBAC doesn't manage that ability, so the caller's own rules decide.
     ///
     /// Inside [`cached`](crate::cached), policy entries and eligible role decisions are reused
-    /// outside database transactions. Matching policy code runs on every check. Role decisions
-    /// that match inherited assignments or eligible conditional grants are evaluated again.
+    /// outside transactions on the PBAC connection. Matching policy code runs on every check. Role
+    /// decisions that match inherited assignments or eligible conditional grants are evaluated
+    /// again.
     ///
     /// # Errors
     ///
@@ -579,7 +580,7 @@ impl<'a> Authorization<'a> {
             )
         });
         if let Some(key) = &key
-            && let Some(decision) = cache::decision(&self.connection, key).await
+            && let Some(decision) = cache::decision(&self.connection, key)
         {
             return Ok(decision);
         }
@@ -593,8 +594,7 @@ impl<'a> Authorization<'a> {
                 key,
                 decision.as_ref(),
                 self.cache_generation,
-            )
-            .await;
+            );
         }
         Ok(decision.map(|decision| self.publish(decision)))
     }
