@@ -1,6 +1,8 @@
 mod common;
 
 use laravel::db::{self, Value, values};
+use laravel::model::model;
+use laravel::str::Ulid;
 use laravel::testing::prelude::*;
 use laravel_pbac::{
     AccessPolicy, Context, HasRoles, KeyType, Pbac, PbacConfig, PbacError, Permission, Place,
@@ -603,5 +605,97 @@ async fn entries_keep_the_stored_spelling_of_a_ulid(app: Application) -> laravel
             .assert_successful();
     }
     assert!(store.entries().await?.is_empty());
+    Ok(())
+}
+
+#[model]
+struct Workspace {
+    id: Ulid,
+    name: String,
+}
+
+fn with_opening_and_sealing_policies() -> Application {
+    common::configure_with(|config| {
+        for (name, allow) in [("open", true), ("sealed", false)] {
+            config
+                .policies
+                .insert(name.to_owned(), AccessPolicy::new(move |_| Ok(Some(allow))));
+        }
+    })
+    .create()
+}
+
+#[laravel::test(app = with_opening_and_sealing_policies)]
+async fn a_ulid_context_in_another_spelling_can_deny_but_not_allow(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, _, post, _) = common::fixtures().await?;
+    common::statement("CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL)").await?;
+    let older = "01JZ8Q4T5V6W7X8Y9Z0A1B2C3D";
+    let workspace = Workspace::create()
+        .id(older.parse::<Ulid>()?)
+        .name("Acme".to_owned())
+        .await?;
+    let other = Workspace::create()
+        .id("01JZ8Q4T5V6W7X8Y9Z0A1B2C3E".parse::<Ulid>()?)
+        .name("Globex".to_owned())
+        .await?;
+    let pbac = app.resolve::<Pbac>().await;
+    let viewer = Role::find_or_create("viewer", Place::Global).await?;
+    viewer.give_permission_to("posts.view", None).await?;
+    Permission::find_or_create("posts.edit").await?;
+    user.assign_role(&viewer, Place::Global).await?;
+    let entry = |name: &'static str, id: &str| {
+        db::table("policies").insert(values! {
+            name: name, applies_to: "users", all_permissions: true,
+            context_type: "workspace", context_id: id.to_owned(),
+        })
+    };
+    entry("open", older).await?;
+
+    let inspect = async |ability: &str, target: Option<Target>| {
+        let decision = pbac.inspect(&user, ability, target).await?;
+        Ok::<_, laravel::Error>(decision.expect("a managed ability").reason().to_owned())
+    };
+    assert_eq!(
+        with_contexts([&workspace], inspect("posts.edit", None)).await?,
+        "pbac.no_matching_role_permission",
+        "another spelling must not allow"
+    );
+    entry("sealed", older).await?;
+
+    let in_context = |workspace| Some(Target::of(&post).in_contexts([Context::of(workspace)]));
+    let denied = "pbac.policy_denied";
+    assert_eq!(
+        with_contexts([&workspace], inspect("posts.view", None)).await?,
+        denied
+    );
+    assert_eq!(inspect("posts.view", in_context(&workspace)).await?, denied);
+    assert_eq!(
+        inspect("posts.view", Some(Target::of(&workspace))).await?,
+        denied
+    );
+
+    let allowed = "pbac.role_permission_allowed";
+    assert_eq!(
+        with_contexts([&other], inspect("posts.view", None)).await?,
+        allowed
+    );
+    assert_eq!(inspect("posts.view", in_context(&other)).await?, allowed);
+
+    // Only a ULID has two spellings. Other text keys compare exactly.
+    db::table("policies").delete().await?;
+    entry("sealed", "ACME").await?;
+    let named = |id: &str| Some(Target::new("workspace", id));
+    assert_eq!(inspect("posts.view", named("acme")).await?, allowed);
+    assert_eq!(inspect("posts.view", named("ACME")).await?, denied);
+
+    db::table("policies").delete().await?;
+    entry("open", &older.to_lowercase()).await?;
+    assert_eq!(
+        with_contexts([&workspace], inspect("posts.edit", None)).await?,
+        "pbac.policy_allowed",
+        "the converted entry allows again"
+    );
     Ok(())
 }

@@ -1,11 +1,11 @@
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use serde_json::json;
 
 use crate::config::PbacConfig;
-use crate::context::{ActiveContext, active_context_values};
+use crate::context::{ActiveContext, Context, active_context_values};
 use crate::decision::{Decision, DecisionTrace};
 use crate::models::Permission;
 use crate::policy_store::{PolicyEntry, StoredPolicy};
@@ -122,27 +122,57 @@ pub(crate) fn evaluate(
 }
 
 /// A matching scope can deny. It can allow only while active and eligible for this record.
+///
+/// A ULID in another spelling still denies, so an entry stored before laravel-rust wrote lowercase
+/// ULIDs keeps protecting its context. Allowing takes the exact key, as roles do.
 fn matching_scope(entry: &PolicyEntry, check: &PolicyCheck<'_>) -> Option<bool> {
     let Some(scope) = &entry.context else {
         return Some(true);
     };
-    let active = check.contexts.iter().any(|entry| entry.context() == scope);
     let named = check.target.and_then(Target::contexts);
-    let owned = named.is_some_and(|named| named.contains(scope));
-    let same_record = check
-        .target
-        .and_then(Target::identity)
-        .is_some_and(|(morph, id)| morph == scope.morph() && id == scope.id());
-    (active || owned || same_record).then(|| {
-        active
-            && match named {
-                Some(_) => owned,
-                None => check
-                    .target
-                    .and_then(Target::identity)
-                    .is_none_or(|(morph, _)| morph != scope.morph() || same_record),
-            }
+    let identity = check.target.and_then(Target::identity);
+    let matches = |same: &dyn Fn(&str, &str) -> bool| {
+        let same_context = |context: &Context| same(context.morph(), context.id());
+        (
+            check
+                .contexts
+                .iter()
+                .any(|entry| same_context(entry.context())),
+            named.is_some_and(|named| named.iter().any(same_context)),
+            identity.is_some_and(|(morph, id)| same(morph, id)),
+        )
+    };
+    let (active, owned, same_record) =
+        matches(&|morph, id| scope.morph() == morph && scope.id() == id);
+    if active || owned || same_record {
+        return Some(
+            active
+                && match named {
+                    Some(_) => owned,
+                    None => identity.is_none_or(|(morph, _)| morph != scope.morph() || same_record),
+                },
+        );
+    }
+    let respelled = matches(&|morph, id| scope.same_model(morph, id));
+    (respelled != (false, false, false)).then(|| {
+        warn_about_spelling(entry, scope);
+        false
     })
+}
+
+/// Once per process: the cause is stored data, and a check runs many times per request.
+fn warn_about_spelling(entry: &PolicyEntry, scope: &Context) {
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            target: "pbac",
+            entry = %entry.id,
+            context = %scope,
+            "A policy entry stores its context's ULID in another spelling, so it can deny there but \
+             not allow. Roles and grants stored that way don't apply. Lowercase the stored ULIDs: \
+             https://github.com/kirchDev/laravel-rust-pbac/blob/main/docs/5.upgrading/3.upgrade-from-0-4.md"
+        );
+    });
 }
 
 fn decision(entry: &PolicyEntry, allowed: bool, redact: bool) -> Decision {
