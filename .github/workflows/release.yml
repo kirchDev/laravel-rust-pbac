@@ -20,79 +20,12 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: kirchDev/bumpthis/.github/workflows/reusable-release.yml@3b1af2c628e6a3e866888f04c92463b825495399 # bumpthis-v0.10.0
+      id-token: write
+    uses: kirchDev/bumpthis/.github/workflows/reusable-release.yml@b806109ffb50784e5f1289496152751d6006de77 # bumpthis-v0.13.0
     with:
-      cli-tag: bumpthis-v0.10.0
+      cli-tag: bumpthis-v0.13.0
+      publish-crate: laravel-rust-pbac
+      crate-features: laravel-rust/database-sqlite
       environment: release
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-
-  publish:
-    name: Publish to crates.io
-    needs: release
-    if: needs.release.outputs.release-created == 'true'
-    runs-on: ubuntu-latest
-    # Trusted Publishing: crates.io trusts this workflow through OIDC and hands
-    # out a short-lived token, so no registry token is stored anywhere. The
-    # crate's first version has to be published by hand before crates.io lets
-    # a trusted publisher be configured for it. The trusted publisher names
-    # this environment, which only deploys from `main`, so a copy of the
-    # workflow on another branch cannot publish.
-    environment: crates-io
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/tags/${{ needs.release.outputs.tag-name }}
-          persist-credentials: false
-
-      - name: Verify the tag points to this release merge
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-
-      - name: Check whether this version is already on crates.io
-        id: registry
-        env:
-          TAG_NAME: ${{ needs.release.outputs.tag-name }}
-        shell: bash
-        run: |
-          # A rerun can get this tag back after the registry accepted an earlier upload.
-          version=${TAG_NAME#v}
-          body=$(mktemp)
-          status=$(curl --disable --silent --show-error --proto '=https' \
-            --connect-timeout 10 --max-time 30 --retry 2 \
-            --user-agent "$GITHUB_REPOSITORY release workflow" \
-            --output "$body" --write-out '%{http_code}' \
-            "https://crates.io/api/v1/crates/laravel-rust-pbac/$version")
-          case "$status" in
-            200)
-              jq -e --arg version "$version" \
-                '.version.crate == "laravel-rust-pbac" and .version.num == $version' "$body" >/dev/null
-              printf 'published=true\n' >> "$GITHUB_OUTPUT"
-              ;;
-            404)
-              printf 'published=false\n' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "::error::crates.io version lookup returned HTTP $status."
-              exit 1
-              ;;
-          esac
-
-      - name: Install the stable toolchain
-        if: steps.registry.outputs.published == 'false'
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
-
-      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        id: auth
-        if: steps.registry.outputs.published == 'false'
-
-      # The application picks the database driver, so the crate builds with
-      # none of its own. Publishing verifies the build, and SQLite stands in
-      # for the application's driver while it does.
-      - name: Publish
-        if: steps.registry.outputs.published == 'false'
-        run: cargo publish --locked --features laravel-rust/database-sqlite
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
