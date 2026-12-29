@@ -27,7 +27,7 @@ pub(crate) fn primary_key(table: &mut Blueprint, kind: KeyType) {
 /// Create the table `name` from `columns`, with `created_at` and `updated_at` after them.
 ///
 /// The two hold whole seconds whatever precision the connection writes with, and on MySQL and
-/// MariaDB they are `timestamp` columns, a type the schema builder doesn't have. A table that
+/// MariaDB they are `timestamp` columns, where the schema builder's own are `datetime`. A table that
 /// several applications create has one definition.
 pub(crate) async fn create_with_timestamps(
     tx: &mut Transaction<'_>,
@@ -38,22 +38,14 @@ pub(crate) async fn create_with_timestamps(
     tx.schema()
         .create(name, |table| {
             columns(table);
-            if !mysql(driver) {
+            if mysql(driver) {
+                table.raw_column("created_at", "timestamp").nullable();
+                table.raw_column("updated_at", "timestamp").nullable();
+            } else {
                 table.timestamps().precision(0);
             }
         })
-        .await?;
-    if mysql(driver) {
-        let table = quote(driver, name);
-        statement(
-            tx,
-            format!(
-                "ALTER TABLE {table} ADD `created_at` TIMESTAMP NULL, ADD `updated_at` TIMESTAMP NULL"
-            ),
-        )
-        .await?;
-    }
-    Ok(())
+        .await
 }
 
 /// Reconcile the columns left by the old migrations when the create steps are already recorded.

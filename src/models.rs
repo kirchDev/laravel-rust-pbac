@@ -191,7 +191,7 @@ impl Permission {
         name: &str,
     ) -> laravel::Result<Option<Self>> {
         let table = &config.tables.permissions;
-        if let Some(permission) = cache::permission(connection, table, name).await {
+        if let Some(permission) = cache::permission(connection, table, name) {
             return Ok(permission);
         }
         let generation = cache::generation();
@@ -203,7 +203,7 @@ impl Permission {
             .first::<Self>()
             .await?
             .filter(|permission| permission.name == name);
-        cache::remember_permission(connection, table, name, permission.as_ref(), generation).await;
+        cache::remember_permission(connection, table, name, permission.as_ref(), generation);
         Ok(permission)
     }
 

@@ -13,7 +13,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 results=${1:-$root/target/schema-parity}
-new=${PBAC_NEW_REF:-v0.8.0}
+new=${PBAC_NEW_REF:-v0.13.2}
 old=${PBAC_OLD_REF:-v0.7.2}
 repository=${PBAC_REPOSITORY:-https://github.com/kirchDev/laravel-pbac}
 rust_image=${PBAC_RUST_IMAGE:-rust:1.100}

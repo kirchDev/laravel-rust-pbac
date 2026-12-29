@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Member, assign_directly, contexts, fixtures, statement};
-use laravel::db;
+use laravel::db::{self, values};
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use laravel_pbac::{Context, HasRoles, Pbac, Place, Role, Target, cached, forget_cached};
@@ -236,4 +236,46 @@ async fn table_names_columns_and_uuid_keys_come_from_the_config(
         statement(format!("SELECT * FROM {table}")).await?;
     }
     Ok(())
+}
+
+#[laravel::test(app = common::with_named_runtime)]
+async fn a_transaction_on_another_connection_keeps_the_cache(
+    app: Application,
+) -> laravel::Result<()> {
+    app.command("migrate --database=access")
+        .await
+        .assert_successful();
+    let access = db::connection("access")?;
+    let pbac = app.resolve::<Pbac>().await;
+    let managed = async || {
+        Ok::<_, laravel::Error>(pbac.inspect_guest("reports.export", None).await?.is_some())
+    };
+
+    cached(async {
+        assert!(!managed().await?);
+        access
+            .table("permissions")
+            .insert(values! { name: "reports.export" })
+            .await?;
+        db::transaction(async |_| {
+            assert!(
+                !managed().await?,
+                "the application's own transaction doesn't change what PBAC reads"
+            );
+            Ok(())
+        })
+        .await?;
+        access
+            .transaction(async |_| {
+                assert!(
+                    managed().await?,
+                    "a transaction on the PBAC connection reads the database"
+                );
+                Ok(())
+            })
+            .await?;
+        assert!(!managed().await?, "the lookup from before is still held");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
 }

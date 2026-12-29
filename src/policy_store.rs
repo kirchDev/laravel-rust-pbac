@@ -280,7 +280,7 @@ pub(crate) async fn enabled_entries(
     connection: &Connection,
     config: &PbacConfig,
 ) -> laravel::Result<Arc<[StoredPolicy]>> {
-    if let Some(cache) = cache::policy_entries(connection, config).await {
+    if let Some(cache) = cache::policy_entries(connection, config) {
         return cache
             .get_or_try_init(|| load_entries(connection, config))
             .await
